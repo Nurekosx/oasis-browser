@@ -1,0 +1,95 @@
+export const OASIS_IPC = Object.freeze({
+  tabs: Object.freeze({
+    list: 'tabs:list' as const,
+    create: 'tabs:create' as const,
+    close: 'tabs:close' as const,
+    activate: 'tabs:activate' as const,
+    pin: 'tabs:pin' as const,
+    reorder: 'tabs:reorder' as const,
+    changed: 'tabs:changed' as const,
+  }),
+  nav: Object.freeze({
+    go: 'nav:go' as const,
+    back: 'nav:back' as const,
+    forward: 'nav:forward' as const,
+    reload: 'nav:reload' as const,
+    stop: 'nav:stop' as const,
+    stateChanged: 'nav:state-changed' as const,
+    openHistory: 'nav:open-history' as const,
+    openBookmarks: 'nav:open-bookmarks' as const,
+    openDownloads: 'nav:open-downloads' as const,
+  }),
+  modules: Object.freeze({
+    list: 'modules:list' as const,
+    setEnabled: 'modules:set-enabled' as const,
+    getStatus: 'modules:get-status' as const,
+    changed: 'modules:changed' as const,
+  }),
+  settings: Object.freeze({
+    get: 'settings:get' as const,
+    set: 'settings:set' as const,
+    getAll: 'settings:get-all' as const,
+    update: 'settings:update' as const,
+    changed: 'settings:changed' as const,
+  }),
+  ai: Object.freeze({
+    chat: 'ai:chat' as const,
+    listModels: 'ai:list-models' as const,
+    summarizePage: 'ai:summarize-page' as const,
+    saveKey: 'ai:save-key' as const,
+    hasKey: 'ai:has-key' as const,
+    agentStart: 'ai:agent-start' as const,
+    agentConfirm: 'ai:agent-confirm' as const,
+    agentStop: 'ai:agent-stop' as const,
+    toggleSidebar: 'ai:toggle-sidebar' as const,
+  }),
+  translator: Object.freeze({
+    translateText: 'translator:translate-text' as const,
+    translatePage: 'translator:translate-page' as const,
+    revertPage: 'translator:revert-page' as const,
+    ocrImage: 'translator:ocr-image' as const,
+    toggleVideo: 'translator:toggle-video' as const,
+    getStatus: 'translator:get-status' as const,
+  }),
+  bypass: Object.freeze({
+    getStatus: 'bypass:get-status' as const,
+    setMode: 'bypass:set-mode' as const,
+    setProxy: 'bypass:set-proxy' as const,
+    updateRules: 'bypass:update-rules' as const,
+    updateLanExclusions: 'bypass:update-lan-exclusions' as const,
+    statusChanged: 'bypass:status-changed' as const,
+  }),
+  ruCerts: Object.freeze({
+    checkStatus: 'ru-certs:check-status' as const,
+    checkSites: 'ru-certs:check-sites' as const,
+    installCurrentUser: 'ru-certs:install-current-user' as const,
+    setMode: 'ru-certs:set-mode' as const,
+  }),
+  vault: Object.freeze({
+    getStatus: 'vault:get-status' as const,
+    setup: 'vault:setup' as const,
+    unlock: 'vault:unlock' as const,
+    lock: 'vault:lock' as const,
+    list: 'vault:list' as const,
+    get: 'vault:get' as const,
+    save: 'vault:save' as const,
+    delete: 'vault:delete' as const,
+    generatePassword: 'vault:generate-password' as const,
+    autofill: 'vault:autofill' as const,
+  }),
+  gameMode: Object.freeze({
+    getStatus: 'game-mode:get-status' as const,
+    toggle: 'game-mode:toggle' as const,
+    suspendBackground: 'game-mode:suspend-background' as const,
+    resumeBackground: 'game-mode:resume-background' as const,
+    startLocalServer: 'game-mode:start-local-server' as const,
+    stopLocalServer: 'game-mode:stop-local-server' as const,
+    statusChanged: 'game-mode:status-changed' as const,
+  }),
+});
+
+type ValueOf<T> = T[keyof T];
+
+export type OasisIpcChannel = ValueOf<{
+  [K in keyof typeof OASIS_IPC]: ValueOf<(typeof OASIS_IPC)[K]>;
+}>;
