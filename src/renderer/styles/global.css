@@ -1,0 +1,180 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+:root,
+[data-theme="sage"] {
+  --oasis-bg: #e9efe8;
+  --oasis-bg-glow-1: rgba(97, 145, 118, 0.22);
+  --oasis-bg-glow-2: rgba(169, 198, 175, 0.34);
+  --oasis-chrome: #dde7dc;
+  --oasis-surface: rgba(247, 251, 246, 0.88);
+  --oasis-surface-solid: #f4f8f3;
+  --oasis-surface-hover: rgba(226, 236, 224, 0.9);
+  --oasis-input: rgba(255, 255, 255, 0.78);
+  --oasis-border: rgba(58, 86, 68, 0.14);
+  --oasis-border-strong: rgba(58, 86, 68, 0.26);
+  --oasis-text: #1f2e26;
+  --oasis-text-muted: #506659;
+  --oasis-text-subtle: #6e8376;
+  --oasis-accent: #44725c;
+  --oasis-accent-hover: #38604d;
+  --oasis-accent-soft: rgba(68, 114, 92, 0.14);
+  --oasis-accent-text: #f6faf7;
+  --oasis-warn: #9a6b32;
+  --oasis-warn-soft: rgba(154, 107, 50, 0.14);
+  --oasis-danger: #9f4646;
+  --oasis-danger-soft: rgba(159, 70, 70, 0.12);
+  --oasis-shadow: 0 12px 36px rgba(31, 46, 38, 0.1);
+}
+
+[data-theme="sand"] {
+  --oasis-bg: #f1e9dc;
+  --oasis-bg-glow-1: rgba(182, 134, 86, 0.2);
+  --oasis-bg-glow-2: rgba(226, 204, 172, 0.38);
+  --oasis-chrome: #e7dccb;
+  --oasis-surface: rgba(251, 247, 240, 0.9);
+  --oasis-surface-solid: #faf5ec;
+  --oasis-surface-hover: rgba(235, 223, 205, 0.9);
+  --oasis-input: rgba(255, 252, 247, 0.82);
+  --oasis-border: rgba(94, 67, 42, 0.14);
+  --oasis-border-strong: rgba(94, 67, 42, 0.28);
+  --oasis-text: #2e241b;
+  --oasis-text-muted: #695341;
+  --oasis-text-subtle: #8b735e;
+  --oasis-accent: #94633a;
+  --oasis-accent-hover: #7d522f;
+  --oasis-accent-soft: rgba(148, 99, 58, 0.14);
+  --oasis-accent-text: #fcf8f2;
+  --oasis-warn: #9b6a24;
+  --oasis-warn-soft: rgba(155, 106, 36, 0.15);
+  --oasis-danger: #a1453e;
+  --oasis-danger-soft: rgba(161, 69, 62, 0.12);
+  --oasis-shadow: 0 12px 36px rgba(46, 36, 27, 0.11);
+}
+
+[data-theme="night"] {
+  --oasis-bg: #11171e;
+  --oasis-bg-glow-1: rgba(74, 126, 136, 0.2);
+  --oasis-bg-glow-2: rgba(46, 74, 98, 0.28);
+  --oasis-chrome: #161f29;
+  --oasis-surface: rgba(24, 34, 44, 0.9);
+  --oasis-surface-solid: #1b2632;
+  --oasis-surface-hover: rgba(36, 49, 62, 0.95);
+  --oasis-input: rgba(15, 22, 29, 0.82);
+  --oasis-border: rgba(173, 198, 214, 0.12);
+  --oasis-border-strong: rgba(173, 198, 214, 0.24);
+  --oasis-text: #e3ecf2;
+  --oasis-text-muted: #9eb1c0;
+  --oasis-text-subtle: #74899a;
+  --oasis-accent: #67a59a;
+  --oasis-accent-hover: #7cb6ac;
+  --oasis-accent-soft: rgba(103, 165, 154, 0.18);
+  --oasis-accent-text: #0f171c;
+  --oasis-warn: #d4a362;
+  --oasis-warn-soft: rgba(212, 163, 98, 0.16);
+  --oasis-danger: #d47777;
+  --oasis-danger-soft: rgba(212, 119, 119, 0.15);
+  --oasis-shadow: 0 16px 40px rgba(0, 0, 0, 0.36);
+}
+
+[data-theme="forest"] {
+  --oasis-bg: #16201c;
+  --oasis-bg-glow-1: rgba(74, 122, 92, 0.24);
+  --oasis-bg-glow-2: rgba(52, 86, 72, 0.28);
+  --oasis-chrome: #1c2823;
+  --oasis-surface: rgba(28, 41, 35, 0.9);
+  --oasis-surface-solid: #213029;
+  --oasis-surface-hover: rgba(39, 55, 47, 0.95);
+  --oasis-input: rgba(19, 28, 24, 0.82);
+  --oasis-border: rgba(176, 210, 186, 0.12);
+  --oasis-border-strong: rgba(176, 210, 186, 0.24);
+  --oasis-text: #e2ede5;
+  --oasis-text-muted: #9cb4a4;
+  --oasis-text-subtle: #728b7b;
+  --oasis-accent: #7ab18a;
+  --oasis-accent-hover: #8fc09d;
+  --oasis-accent-soft: rgba(122, 177, 138, 0.18);
+  --oasis-accent-text: #131c18;
+  --oasis-warn: #d1a968;
+  --oasis-warn-soft: rgba(209, 169, 104, 0.16);
+  --oasis-danger: #d27874;
+  --oasis-danger-soft: rgba(210, 120, 116, 0.15);
+  --oasis-shadow: 0 16px 40px rgba(0, 0, 0, 0.34);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  background: var(--oasis-bg);
+  color: var(--oasis-text);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+.oasis-ambient-bg {
+  background:
+    radial-gradient(circle at 18% 12%, var(--oasis-bg-glow-1), transparent 46%),
+    radial-gradient(circle at 82% 82%, var(--oasis-bg-glow-2), transparent 50%),
+    var(--oasis-bg);
+}
+
+.oasis-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.oasis-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.oasis-scroll::-webkit-scrollbar-thumb {
+  background: var(--oasis-border-strong);
+  border-radius: 9999px;
+}
+
+.oasis-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--oasis-text-subtle);
+}
+
+.oasis-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.oasis-no-scrollbar {
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oasis-fade-in {
+    animation: oasisFadeIn 180ms ease-out;
+  }
+}
+
+@keyframes oasisFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

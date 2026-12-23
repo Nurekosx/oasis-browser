@@ -1,0 +1,337 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  BookmarkItem,
+  DownloadItemState,
+  HistoryEntry,
+} from '../shared/host-contracts.ts';
+import type { OasisModuleId } from '../shared/module-contract.ts';
+import { DEFAULT_OASIS_SETTINGS } from '../shared/types.ts';
+import type { OasisSettings, TabloTile } from '../shared/types.ts';
+
+const MAX_HISTORY_ENTRIES = 500;
+const MAX_DOWNLOAD_ENTRIES = 200;
+
+interface PersistedData extends OasisSettings {
+  bookmarks: BookmarkItem[];
+  history: HistoryEntry[];
+  downloads: DownloadItemState[];
+}
+
+function cloneDefaultSettings(): OasisSettings {
+  return {
+    theme: DEFAULT_OASIS_SETTINGS.theme,
+    searchEngine: DEFAULT_OASIS_SETTINGS.searchEngine,
+    tabloTiles: DEFAULT_OASIS_SETTINGS.tabloTiles.map((tile) => ({ ...tile })),
+    enabledModules: { ...DEFAULT_OASIS_SETTINGS.enabledModules },
+    lanExclusions: [...DEFAULT_OASIS_SETTINGS.lanExclusions],
+    focusDimLevel: DEFAULT_OASIS_SETTINGS.focusDimLevel,
+    adblockWhitelist: [...DEFAULT_OASIS_SETTINGS.adblockWhitelist],
+  };
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, content, { encoding: 'utf8' });
+  fs.renameSync(tmpPath, filePath);
+}
+
+const KNOWN_MODULE_IDS: OasisModuleId[] = [
+  'translator',
+  'ai-agents',
+  'bypass',
+  'ru-certs',
+  'password-vault',
+  'game-mode',
+  'focus-mode',
+  'adblock',
+];
+
+function sanitizeSettings(raw: Partial<OasisSettings>): OasisSettings {
+  const base = cloneDefaultSettings();
+
+  if (
+    raw.theme === 'sage' ||
+    raw.theme === 'sand' ||
+    raw.theme === 'night' ||
+    raw.theme === 'forest'
+  ) {
+    base.theme = raw.theme;
+  }
+
+  if (
+    raw.searchEngine === 'yandex' ||
+    raw.searchEngine === 'google' ||
+    raw.searchEngine === 'duckduckgo' ||
+    raw.searchEngine === 'bing'
+  ) {
+    base.searchEngine = raw.searchEngine;
+  }
+
+  if (Array.isArray(raw.tabloTiles)) {
+    base.tabloTiles = raw.tabloTiles
+      .filter(
+        (t): t is TabloTile =>
+          Boolean(t) &&
+          typeof t.id === 'string' &&
+          typeof t.title === 'string' &&
+          typeof t.url === 'string',
+      )
+      .map((t) => ({
+        id: t.id,
+        title: t.title,
+        url: t.url,
+        ...(typeof t.color === 'string' ? { color: t.color } : {}),
+        ...(typeof t.iconText === 'string' ? { iconText: t.iconText } : {}),
+      }));
+  }
+
+  if (raw.enabledModules && typeof raw.enabledModules === 'object') {
+    for (const id of KNOWN_MODULE_IDS) {
+      const value = raw.enabledModules[id];
+      if (typeof value === 'boolean') {
+        base.enabledModules[id] = value;
+      }
+    }
+  }
+
+  if (Array.isArray(raw.lanExclusions)) {
+    base.lanExclusions = raw.lanExclusions
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim());
+  }
+
+  if (typeof raw.focusDimLevel === 'number' && Number.isFinite(raw.focusDimLevel)) {
+    base.focusDimLevel = Math.max(0, Math.min(0.6, raw.focusDimLevel));
+  }
+
+  if (Array.isArray(raw.adblockWhitelist)) {
+    base.adblockWhitelist = raw.adblockWhitelist
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim().toLowerCase());
+  }
+
+  return base;
+}
+
+export class SettingsStore {
+  private readonly filePath: string;
+  private data: PersistedData;
+
+  constructor(userDataPath: string) {
+    this.filePath = path.join(userDataPath, 'settings.json');
+    this.data = this.load();
+  }
+
+  private load(): PersistedData {
+    const defaults = cloneDefaultSettings();
+    const empty: PersistedData = {
+      ...defaults,
+      bookmarks: [],
+      history: [],
+      downloads: [],
+    };
+
+    if (!fs.existsSync(this.filePath)) {
+      return empty;
+    }
+
+    try {
+      const rawText = fs.readFileSync(this.filePath, 'utf8');
+      const parsed = JSON.parse(rawText) as Partial<PersistedData>;
+      const settings = sanitizeSettings(parsed);
+
+      const bookmarks = Array.isArray(parsed.bookmarks)
+        ? parsed.bookmarks.filter(
+            (b): b is BookmarkItem =>
+              Boolean(b) &&
+              typeof b.id === 'string' &&
+              typeof b.title === 'string' &&
+              typeof b.url === 'string' &&
+              typeof b.createdAt === 'number',
+          )
+        : [];
+
+      const history = Array.isArray(parsed.history)
+        ? parsed.history
+            .filter(
+              (h): h is HistoryEntry =>
+                Boolean(h) &&
+                typeof h.id === 'string' &&
+                typeof h.title === 'string' &&
+                typeof h.url === 'string' &&
+                typeof h.visitedAt === 'number',
+            )
+            .slice(0, MAX_HISTORY_ENTRIES)
+        : [];
+
+      const downloads = Array.isArray(parsed.downloads)
+        ? parsed.downloads
+            .filter(
+              (d): d is DownloadItemState =>
+                Boolean(d) &&
+                typeof d.id === 'string' &&
+                typeof d.filename === 'string' &&
+                typeof d.url === 'string',
+            )
+            .slice(0, MAX_DOWNLOAD_ENTRIES)
+        : [];
+
+      return { ...settings, bookmarks, history, downloads };
+    } catch {
+      return empty;
+    }
+  }
+
+  private persist(): void {
+    const sanitized = sanitizeSettings(this.data);
+    const payload: PersistedData = {
+      ...sanitized,
+      bookmarks: this.data.bookmarks,
+      history: this.data.history.slice(0, MAX_HISTORY_ENTRIES),
+      downloads: this.data.downloads.slice(0, MAX_DOWNLOAD_ENTRIES),
+    };
+    writeFileAtomic(this.filePath, JSON.stringify(payload, null, 2));
+  }
+
+  getSettings(): OasisSettings {
+    return sanitizeSettings(this.data);
+  }
+
+  getSetting<T>(key: string, fallback: T): T {
+    const settings = this.getSettings() as unknown as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(settings, key) && settings[key] !== undefined) {
+      return settings[key] as T;
+    }
+    return fallback;
+  }
+
+  setSetting<T>(key: string, value: T): void {
+    const current = this.getSettings() as unknown as Record<string, unknown>;
+    current[key] = value;
+    const next = sanitizeSettings(current as Partial<OasisSettings>);
+    this.data = {
+      ...next,
+      bookmarks: this.data.bookmarks,
+      history: this.data.history,
+      downloads: this.data.downloads,
+    };
+    this.persist();
+  }
+
+  updateSettings(patch: Partial<OasisSettings>): OasisSettings {
+    const current = this.getSettings();
+    const merged: Partial<OasisSettings> = {
+      ...current,
+      ...patch,
+      enabledModules: patch.enabledModules
+        ? { ...current.enabledModules, ...patch.enabledModules }
+        : current.enabledModules,
+    };
+    const next = sanitizeSettings(merged);
+    this.data = {
+      ...next,
+      bookmarks: this.data.bookmarks,
+      history: this.data.history,
+      downloads: this.data.downloads,
+    };
+    this.persist();
+    return this.getSettings();
+  }
+
+  updateTabloTiles(tiles: TabloTile[]): OasisSettings {
+    return this.updateSettings({ tabloTiles: tiles });
+  }
+
+  getBookmarks(): BookmarkItem[] {
+    return this.data.bookmarks.map((item) => ({ ...item }));
+  }
+
+  toggleBookmark(input: { url: string; title: string; favicon?: string }): {
+    added: boolean;
+    bookmarks: BookmarkItem[];
+  } {
+    const normalizedUrl = input.url.trim();
+    const existingIndex = this.data.bookmarks.findIndex((b) => b.url === normalizedUrl);
+    let added = false;
+
+    if (existingIndex >= 0) {
+      this.data.bookmarks.splice(existingIndex, 1);
+    } else {
+      const item: BookmarkItem = {
+        id: crypto.randomUUID(),
+        title: input.title.trim() || normalizedUrl,
+        url: normalizedUrl,
+        ...(input.favicon ? { favicon: input.favicon } : {}),
+        createdAt: Date.now(),
+      };
+      this.data.bookmarks.unshift(item);
+      added = true;
+    }
+
+    this.persist();
+    return { added, bookmarks: this.getBookmarks() };
+  }
+
+  getHistory(): HistoryEntry[] {
+    return this.data.history.map((entry) => ({ ...entry }));
+  }
+
+  addHistory(entry: { url: string; title: string }): HistoryEntry[] {
+    const url = entry.url.trim();
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      return this.getHistory();
+    }
+
+    const latest = this.data.history[0];
+    const now = Date.now();
+    if (latest && latest.url === url && now - latest.visitedAt < 10_000) {
+      if (entry.title.trim()) {
+        latest.title = entry.title.trim();
+        this.persist();
+      }
+      return this.getHistory();
+    }
+
+    this.data.history.unshift({
+      id: crypto.randomUUID(),
+      url,
+      title: entry.title.trim() || url,
+      visitedAt: now,
+    });
+
+    if (this.data.history.length > MAX_HISTORY_ENTRIES) {
+      this.data.history.length = MAX_HISTORY_ENTRIES;
+    }
+
+    this.persist();
+    return this.getHistory();
+  }
+
+  clearHistory(): HistoryEntry[] {
+    this.data.history = [];
+    this.persist();
+    return [];
+  }
+
+  getDownloads(): DownloadItemState[] {
+    return this.data.downloads.map((item) => ({ ...item }));
+  }
+
+  upsertDownload(item: DownloadItemState): DownloadItemState[] {
+    const index = this.data.downloads.findIndex((d) => d.id === item.id);
+    if (index >= 0) {
+      this.data.downloads[index] = { ...item };
+    } else {
+      this.data.downloads.unshift({ ...item });
+    }
+    if (this.data.downloads.length > MAX_DOWNLOAD_ENTRIES) {
+      this.data.downloads.length = MAX_DOWNLOAD_ENTRIES;
+    }
+    this.persist();
+    return this.getDownloads();
+  }
+}
