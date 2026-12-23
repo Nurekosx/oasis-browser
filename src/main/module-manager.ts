@@ -96,8 +96,8 @@ export class ModuleManager {
     }
   }
 
-  async deactivateModule(id: OasisModuleId): Promise<void> {
-    await this.deactivateInternal(id, true);
+  async deactivateModule(id: OasisModuleId, options?: { persist?: boolean }): Promise<void> {
+    await this.deactivateInternal(id, options?.persist !== false);
   }
 
   async setModuleEnabled(id: OasisModuleId, enabled: boolean): Promise<ModuleStatus> {

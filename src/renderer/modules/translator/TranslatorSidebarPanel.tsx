@@ -165,8 +165,12 @@ export function TranslatorSidebarPanel() {
       }
     };
     void loadInitial();
+    const unsubVideo = window.oasis.on(OASIS_IPC.translator.videoStatus, (payload) => {
+      applyVideoStatus(payload as TranslatorStatusResponse | null | undefined);
+    });
     return () => {
       mounted = false;
+      unsubVideo();
     };
   }, [applyVideoStatus]);
 

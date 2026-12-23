@@ -431,8 +431,10 @@ describe('SecretStore DPAPI integration + ModuleManager lifecycle', () => {
 
       await manager.activateModule('ai-agents');
 
-      // Ensure all standard + extra IPC channels are registered
+      // Ensure all standard invoke + extra IPC handlers are registered (skip push events)
+      const aiPushEvents = new Set<string>([OASIS_IPC.ai.streamChunk, OASIS_IPC.ai.agentState]);
       for (const ch of Object.values(OASIS_IPC.ai)) {
+        if (aiPushEvents.has(ch)) continue;
         assert.equal(host.handlers.has(ch), true, `Missing IPC handler: ${ch}`);
       }
       assert.equal(host.handlers.has(AI_EXTRA_IPC.getConfig), true);

@@ -383,8 +383,9 @@ describe('createTranslatorModule lifecycle', () => {
 
     await mod.activate(fakeCtx.ctx);
 
-    // All 6 translator IPC handlers are registered.
+    // All 6 translator invoke IPC handlers are registered (skip push event channel).
     for (const channel of Object.values(OASIS_IPC.translator)) {
+      if (channel === OASIS_IPC.translator.videoStatus) continue;
       assert.equal(fakeCtx.ipcHandlers.has(channel), true, `Missing handler for ${channel}`);
     }
     assert.equal(tabs.getListenerCount(), 1);

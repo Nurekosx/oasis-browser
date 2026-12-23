@@ -1,9 +1,28 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, safeStorage, session } from 'electron';
+import { app, dialog, safeStorage, session } from 'electron';
+import { createAdblockModule } from '../modules/adblock/index.ts';
+import {
+  AI_AGENTS_CONFIG_KEY,
+  DEFAULT_AI_AGENTS_CONFIG,
+  createAiAgentsModule,
+} from '../modules/ai-agents/index.ts';
+import type { AiAgentsConfig } from '../modules/ai-agents/index.ts';
+import {
+  callChatCompletions,
+  getProviderApiKey,
+  getProviderPreset,
+  resolveProviderBaseUrl,
+} from '../modules/ai-agents/providers.ts';
+import { createBypassModule } from '../modules/bypass/index.ts';
 import { createFocusModeModule } from '../modules/focus-mode/index.ts';
+import { applyChromiumGameFlags, createGameModeModule } from '../modules/game-mode/index.ts';
+import { createPasswordVaultModule } from '../modules/password-vault/index.ts';
+import { createRuCertsModule } from '../modules/ru-certs/index.ts';
+import { createTranslatorModule } from '../modules/translator/index.ts';
 import { TABLO_URL } from '../shared/constants.ts';
 import { OASIS_IPC } from '../shared/ipc-channels.ts';
+import type { IOasisModule } from '../shared/module-contract.ts';
 import { IpcRouter, registerCoreIpcHandlers } from './ipc-router.ts';
 import { ModuleManager } from './module-manager.ts';
 import { SecretStore } from './secret-store.ts';
@@ -27,6 +46,9 @@ app.commandLine.appendSwitch(
   ].join(','),
 );
 app.commandLine.appendSwitch('disable-save-password-bubble');
+
+// Enable WebGPU / WebGL2 / high-performance GPU flags for HTML5 Game Mode BEFORE app ready.
+applyChromiumGameFlags(app);
 
 app.setName('OasisBrowser');
 
@@ -66,7 +88,6 @@ async function bootstrap(): Promise<void> {
 
   const settingsStore = new SettingsStore(userDataPath);
   const secretStore = new SecretStore(userDataPath, safeStorage);
-  void secretStore; // Available for Wave 3 AI providers and vault integration.
 
   const router = new IpcRouter();
   ipcRouter = router;
@@ -102,11 +123,143 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  modManager.register(focusMode);
+  const aiAgents = createAiAgentsModule({
+    tabs,
+    window: winManager,
+    secrets: secretStore,
+  });
 
-  // WAVE3_REGISTER_MODULES
-  // Remaining 7 modules (translator, ai-agents, bypass, ru-certs, password-vault, game-mode, adblock)
-  // will be registered here during Wave 3 final integration.
+  const isAiAgentsActive = (): boolean =>
+    modManager.getAllStatuses().some((s) => s.id === 'ai-agents' && s.active);
+
+  const translator = createTranslatorModule({
+    tabs,
+    visionTranslateFn: async ({ imageDataUrl, mimeType, sourceLang, targetLang, signal }) => {
+      if (!isAiAgentsActive()) {
+        throw new Error('Для Vision OCR включите модуль «ИИ-агенты» в Менеджере модулей.');
+      }
+      const prompt = [
+        `Извлеки весь видимый текст с изображения (исходный язык: ${sourceLang}) и переведи его на язык "${targetLang}".`,
+        'Сохраняй порядок строк и возвращай только готовый перевод без лишних комментариев.',
+      ].join(' ');
+      const res = await aiAgents.analyzeImageWithAi({
+        imageBase64: imageDataUrl,
+        mimeType,
+        prompt,
+        signal,
+      });
+      const translatedText = res.text.trim();
+      return {
+        fullText: translatedText,
+        blocks: translatedText
+          ? [
+              {
+                text: '',
+                translatedText,
+                confidence: 100,
+                box: { x: 0.04, y: 0.04, width: 0.92, height: 0.92 },
+              },
+            ]
+          : [],
+      };
+    },
+    aiTranslateFn: async (texts, sourceLang, targetLang, signal) => {
+      if (!isAiAgentsActive()) {
+        throw new Error('Модуль «ИИ-агенты» выключен');
+      }
+      const rawCfg = settingsStore.getSetting<Partial<AiAgentsConfig>>(
+        AI_AGENTS_CONFIG_KEY,
+        DEFAULT_AI_AGENTS_CONFIG,
+      );
+      const providerId = rawCfg.providerId ?? DEFAULT_AI_AGENTS_CONFIG.providerId;
+      const preset = getProviderPreset(providerId);
+      const apiKey = getProviderApiKey(secretStore, providerId);
+      if (preset.requiresKey && !apiKey) {
+        throw new Error(`Не задан API-ключ для провайдера ${preset.name}`);
+      }
+      const baseUrl = resolveProviderBaseUrl(providerId, rawCfg.customBaseUrl);
+      const model = rawCfg.model?.trim() || preset.defaultModel;
+      const response = await callChatCompletions({
+        providerId,
+        baseUrl,
+        apiKey,
+        model,
+        temperature: 0.1,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Переведи JSON-массив строк и верни строго валидный JSON-массив строк той же длины без пояснений.',
+          },
+          {
+            role: 'user',
+            content: `Язык источника: ${sourceLang}. Целевой язык: ${targetLang}.\n${JSON.stringify(texts)}`,
+          },
+        ],
+        signal,
+      });
+      const raw = response.content.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed) || parsed.length !== texts.length) {
+        throw new Error('Некорректный формат ответа от ИИ-переводчика');
+      }
+      return parsed.map((item, i) => (typeof item === 'string' ? item : texts[i]));
+    },
+  });
+
+  const certsDir = app.isPackaged
+    ? path.join(process.resourcesPath, 'certs')
+    : path.join(app.getAppPath(), 'resources', 'certs');
+
+  const ruCerts = createRuCertsModule({
+    tabs,
+    certsDir,
+  });
+
+  const bypass = createBypassModule({
+    tabs,
+  });
+
+  const passwordVault = createPasswordVaultModule({
+    tabs,
+    window: winManager,
+    secrets: secretStore,
+  });
+
+  const gameMode = createGameModeModule({
+    tabs,
+    window: winManager,
+    moduleManager: modManager,
+    pickDirectory: async () => {
+      const result = await dialog.showOpenDialog(winManager.baseWindow, {
+        title: 'Выберите папку HTML5 / WebGL игры',
+        properties: ['openDirectory'],
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return null;
+      }
+      return result.filePaths[0];
+    },
+  });
+
+  const adblock = createAdblockModule({
+    tabs,
+  });
+
+  const allModules: IOasisModule[] = [
+    focusMode,
+    aiAgents,
+    translator,
+    ruCerts,
+    bypass,
+    passwordVault,
+    gameMode,
+    adblock,
+  ];
+
+  for (const mod of allModules) {
+    modManager.register(mod);
+  }
 
   registerCoreIpcHandlers({
     router,
@@ -143,10 +296,21 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  // Activate enabled registered modules.
+  // Activate enabled registered modules (isolated per module so one error cannot prevent boot).
   const enabledFlags = settingsStore.getSettings().enabledModules;
-  if (enabledFlags['focus-mode']) {
-    await modManager.activateModule('focus-mode');
+  for (const mod of allModules) {
+    const shouldEnable =
+      Object.prototype.hasOwnProperty.call(enabledFlags, mod.id) &&
+      typeof enabledFlags[mod.id] === 'boolean'
+        ? enabledFlags[mod.id]
+        : mod.defaultEnabled;
+    if (shouldEnable) {
+      try {
+        await modManager.activateModule(mod.id);
+      } catch (err) {
+        console.error(`[Oasis] Failed to activate module "${mod.id}":`, err);
+      }
+    }
   }
 
   // Create initial calm Tablo tab.
@@ -155,7 +319,11 @@ async function bootstrap(): Promise<void> {
   await winManager.loadUi(devRendererUrl, rendererHtmlPath);
 
   if (isSmokeTest) {
-    process.stdout.write('OASIS_BOOT_OK\n');
+    const activeIds = modManager
+      .getAllStatuses()
+      .filter((s) => s.active)
+      .map((s) => s.id);
+    process.stdout.write(`OASIS_BOOT_OK active=[${activeIds.join(',')}]\n`);
     setTimeout(() => {
       app.quit();
     }, 1500);
@@ -188,7 +356,7 @@ app.on('before-quit', (event) => {
         for (const status of moduleManager.getAllStatuses()) {
           if (status.active) {
             try {
-              await moduleManager.deactivateModule(status.id);
+              await moduleManager.deactivateModule(status.id, { persist: false });
             } catch {
               // Continue best-effort cleanup during shutdown.
             }

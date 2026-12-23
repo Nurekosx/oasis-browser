@@ -339,6 +339,10 @@ export class WindowManager implements IWindowController {
   }
 
   private computeTopOffset(): number {
+    if (this.state.closeTabShortcutLocked && (this.state.topChromeHidden || this.state.fullscreen)) {
+      // Keep the compact Game Mode HUD strip visible and clickable above the active WebContentsView.
+      return FOCUS_STRIP_HEIGHT;
+    }
     if (this.state.fullscreen) {
       return 0;
     }

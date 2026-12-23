@@ -182,7 +182,7 @@ export function ModuleManagerModal({
                         color: active ? 'var(--oasis-accent)' : 'var(--oasis-text-subtle)',
                       }}
                     >
-                      {registered ? (active ? 'Активен' : 'Выгружен') : 'Ожидает подключения (Волна 3)'}
+                      {registered ? (active ? 'Активен' : 'Выгружен') : 'Не зарегистрирован'}
                     </span>
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed" style={{ color: 'var(--oasis-text-muted)' }}>

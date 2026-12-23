@@ -19,6 +19,7 @@ import type {
 } from '../shared/types.ts';
 import { AddressBar } from './components/AddressBar';
 import { FocusExitPill } from './components/FocusExitPill';
+import { GameModeHud } from './components/GameModeHud';
 import { LibraryModal } from './components/LibraryModal';
 import type { LibraryTabId } from './components/LibraryModal';
 import { ModuleManagerModal } from './components/ModuleManagerModal';
@@ -28,6 +29,17 @@ import { TabBar } from './components/TabBar';
 import { ZenTablo } from './components/ZenTablo';
 import { natureAudio } from './utils/nature-audio';
 import type { NatureSoundId } from './utils/nature-audio';
+
+interface GameModeStatusLike {
+  enabled: boolean;
+  fullscreen: boolean;
+  closeTabShortcutLocked: boolean;
+  metrics?: {
+    fps: number | null;
+    rssMb: number;
+    suspendedTabs: number;
+  };
+}
 
 const INITIAL_UI_STATE: UiWindowState = {
   topChromeHidden: false,
@@ -49,7 +61,8 @@ export function App() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [downloads, setDownloads] = useState<DownloadItemState[]>([]);
   const [vpnStatus, setVpnStatus] = useState<VpnStatusState | null>(null);
-  const [gameModeStatusActive, setGameModeStatusActive] = useState(false);
+  const [gameModeStatus, setGameModeStatus] = useState<GameModeStatusLike | null>(null);
+  const [gameModeExitBusy, setGameModeExitBusy] = useState(false);
 
   const [modulesOpen, setModulesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -110,6 +123,32 @@ export function App() {
       setBookmarks(initialBookmarks);
       setHistory(initialHistory);
       setDownloads(initialDownloads);
+
+      // Hydrate live network/game statuses once active modules are known.
+      if (initialModules.some((m) => m.id === 'bypass' && m.active)) {
+        try {
+          const initialBypass = await window.oasis.invoke<VpnStatusState>(
+            OASIS_IPC.bypass.getStatus,
+          );
+          if (!disposed && initialBypass) {
+            setVpnStatus(initialBypass);
+          }
+        } catch {
+          // Ignore transient module shutdown race.
+        }
+      }
+      if (initialModules.some((m) => m.id === 'game-mode' && m.active)) {
+        try {
+          const initialGame = await window.oasis.invoke<GameModeStatusLike>(
+            OASIS_IPC.gameMode.getStatus,
+          );
+          if (!disposed && initialGame) {
+            setGameModeStatus(initialGame);
+          }
+        } catch {
+          // Ignore transient module shutdown race.
+        }
+      }
     };
 
     void loadInitial();
@@ -161,11 +200,9 @@ export function App() {
         setVpnStatus(nextVpn as VpnStatusState);
       }),
       window.oasis.on(OASIS_IPC.gameMode.statusChanged, (payload) => {
-        const active =
-          typeof payload === 'object' &&
-          payload !== null &&
-          Boolean((payload as { active?: boolean }).active);
-        setGameModeStatusActive(active);
+        if (typeof payload === 'object' && payload !== null) {
+          setGameModeStatus(payload as GameModeStatusLike);
+        }
       }),
     ];
 
@@ -191,7 +228,10 @@ export function App() {
       settings.enabledModules['password-vault'],
   );
   const gameModeModule = modules.find((m) => m.id === 'game-mode');
-  const gameModeActive = Boolean(gameModeModule?.active || gameModeStatusActive);
+  const gameModeEnabled = Boolean(gameModeModule?.active && gameModeStatus?.enabled);
+  const gameModeActive = Boolean(gameModeModule?.active || gameModeEnabled);
+  const showGameModeHud =
+    gameModeEnabled && (uiState.topChromeHidden || uiState.fullscreen);
 
   const handleNavigate = useCallback((input: string): void => {
     void window.oasis.invoke(OASIS_IPC.nav.go, input);
@@ -224,12 +264,28 @@ export function App() {
   }, []);
 
   const handleToggleGameMode = useCallback((): void => {
-    if (gameModeModule) {
-      void window.oasis.invoke(OASIS_IPC.modules.setEnabled, 'game-mode', !gameModeModule.active);
+    if (gameModeModule && !gameModeModule.active) {
+      void window.oasis
+        .invoke(OASIS_IPC.modules.setEnabled, 'game-mode', true)
+        .then(() => window.oasis.invoke(OASIS_IPC.ui.sidebarToggle, true, 'game-mode'));
     } else {
       handleToggleSidebarPanel('game-mode');
     }
   }, [gameModeModule, handleToggleSidebarPanel]);
+
+  const handleExitGameMode = useCallback(async (): Promise<void> => {
+    setGameModeExitBusy(true);
+    try {
+      const next = await window.oasis.invoke<GameModeStatusLike>(OASIS_IPC.gameMode.toggle, {
+        enabled: false,
+      });
+      if (next) {
+        setGameModeStatus(next);
+      }
+    } finally {
+      setGameModeExitBusy(false);
+    }
+  }, []);
 
   const handleSaveTiles = useCallback((tiles: TabloTile[]): void => {
     void window.oasis.invoke(OASIS_IPC.settings.tabloTilesUpdate, tiles);
@@ -244,8 +300,19 @@ export function App() {
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
+      {/* Compact Game Mode HUD strip (stays visible & clickable above fullscreen WebContentsView) */}
+      {showGameModeHud && (
+        <GameModeHud
+          fps={gameModeStatus?.metrics?.fps ?? null}
+          rssMb={gameModeStatus?.metrics?.rssMb ?? null}
+          suspendedTabs={gameModeStatus?.metrics?.suspendedTabs ?? 0}
+          busy={gameModeExitBusy}
+          onExit={() => void handleExitGameMode()}
+        />
+      )}
+
       {/* Top chrome or slim Focus exit strip */}
-      {!uiState.fullscreen && uiState.topChromeHidden && uiState.focusModeActive && (
+      {!showGameModeHud && !uiState.fullscreen && uiState.topChromeHidden && uiState.focusModeActive && (
         <FocusExitPill
           dimLevel={settings.focusDimLevel}
           activeSound={activeSound}
@@ -255,7 +322,7 @@ export function App() {
         />
       )}
 
-      {!uiState.fullscreen && !uiState.topChromeHidden && (
+      {!showGameModeHud && !uiState.fullscreen && !uiState.topChromeHidden && (
         <header className="shrink-0">
           <TabBar
             tabs={tabs}
@@ -349,9 +416,18 @@ export function App() {
         {uiState.sidebarOpen && (
           <SidebarHost
             activePanel={uiState.activePanel}
+            modules={modules}
+            activeUrl={isTablo ? undefined : activeTab?.url}
+            activeTitle={isTablo ? undefined : activeTab?.title}
             onSelectPanel={(panel) =>
               void window.oasis.invoke(OASIS_IPC.ui.sidebarToggle, true, panel)
             }
+            onToggleModule={handleToggleModule}
+            onOpenSettings={() => {
+              setLibraryOpen(false);
+              setModulesOpen(false);
+              setSettingsOpen(true);
+            }}
             onClose={() => void window.oasis.invoke(OASIS_IPC.ui.sidebarToggle, false)}
           />
         )}
