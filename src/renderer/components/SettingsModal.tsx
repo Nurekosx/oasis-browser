@@ -1,6 +1,6 @@
-import { Plus, Settings, ShieldCheck, SunDim, Trash2, X } from 'lucide-react';
+import { PanelLeft, Plus, RotateCcw, Settings, ShieldCheck, SunDim, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
-import { OASIS_THEMES, SEARCH_ENGINES } from '../../shared/constants.ts';
+import { ACCENT_COLOR_PRESETS, OASIS_THEMES, SEARCH_ENGINES } from '../../shared/constants.ts';
 import type { OasisSettings, OasisThemeId, SearchEngineId } from '../../shared/types.ts';
 import { NATURE_SOUND_OPTIONS } from '../utils/nature-audio';
 import type { NatureSoundId } from '../utils/nature-audio';
@@ -104,12 +104,12 @@ export function SettingsModal({
 
         <div className="oasis-scroll flex-1 space-y-5 overflow-y-auto p-5">
           {/* Themes */}
-          <section className="space-y-2.5">
+          <section className="space-y-3">
             <h3 className="text-xs font-semibold" style={{ color: 'var(--oasis-text)' }}>
-              Природная палитра
+              Спокойные и Яндекс
             </h3>
             <div className="grid grid-cols-2 gap-2.5">
-              {OASIS_THEMES.map((theme) => {
+              {OASIS_THEMES.filter((t) => t.category === 'calm').map((theme) => {
                 const selected = settings.theme === theme.id;
                 return (
                   <button
@@ -146,6 +146,150 @@ export function SettingsModal({
                 );
               })}
             </div>
+
+            <h3 className="pt-1 text-xs font-semibold" style={{ color: 'var(--oasis-text)' }}>
+              Opera GX Неон
+            </h3>
+            <div className="grid grid-cols-2 gap-2.5">
+              {OASIS_THEMES.filter((t) => t.category === 'gx').map((theme) => {
+                const selected = settings.theme === theme.id;
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ theme: theme.id as OasisThemeId })}
+                    className="flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-left transition-all"
+                    style={{
+                      background: selected ? 'var(--oasis-accent-soft)' : 'var(--oasis-surface)',
+                      borderColor: selected ? theme.swatchAccent : 'var(--oasis-border)',
+                    }}
+                  >
+                    <div
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border"
+                      style={{
+                        background: theme.swatchBg,
+                        borderColor: theme.swatchAccent,
+                        boxShadow: `0 0 10px ${theme.swatchAccent}44`,
+                      }}
+                    >
+                      <span
+                        className="h-5 w-5 rounded-full"
+                        style={{ background: theme.swatchAccent }}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold" style={{ color: 'var(--oasis-text)' }}>
+                        {theme.label}
+                      </div>
+                      <div className="truncate text-[10px]" style={{ color: 'var(--oasis-text-muted)' }}>
+                        {theme.description}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Custom accent color */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold" style={{ color: 'var(--oasis-text)' }}>
+                Свой цвет акцента
+              </h3>
+              {settings.customAccentColor && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ customAccentColor: '' })}
+                  className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
+                  style={{ color: 'var(--oasis-text-muted)' }}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Сбросить</span>
+                </button>
+              )}
+            </div>
+            <div
+              className="space-y-3 rounded-xl border p-3.5"
+              style={{
+                background: 'var(--oasis-surface)',
+                borderColor: 'var(--oasis-border)',
+              }}
+            >
+              <div className="flex flex-wrap gap-2">
+                {ACCENT_COLOR_PRESETS.map((preset) => {
+                  const selected =
+                    settings.customAccentColor.toLowerCase() === preset.hex.toLowerCase();
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.label}
+                      aria-label={preset.label}
+                      onClick={() => onUpdateSettings({ customAccentColor: preset.hex })}
+                      className="h-6 w-6 cursor-pointer rounded-full border-2 transition-transform hover:scale-110"
+                      style={{
+                        background: preset.hex,
+                        borderColor: selected ? 'var(--oasis-text)' : 'transparent',
+                        boxShadow: selected ? `0 0 8px ${preset.hex}` : 'none',
+                      }}
+                    />
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-3">
+                <label
+                  className="flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs"
+                  style={{
+                    background: 'var(--oasis-input)',
+                    borderColor: 'var(--oasis-border)',
+                    color: 'var(--oasis-text)',
+                  }}
+                >
+                  <input
+                    type="color"
+                    value={
+                      /^#[0-9a-fA-F]{6}$/.test(settings.customAccentColor)
+                        ? settings.customAccentColor
+                        : (OASIS_THEMES.find((t) => t.id === settings.theme)?.swatchAccent ?? '#44725c')
+                    }
+                    onChange={(e) => onUpdateSettings({ customAccentColor: e.target.value })}
+                    className="h-4 w-6 cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  <span className="font-mono uppercase">
+                    {settings.customAccentColor || 'Из темы'}
+                  </span>
+                </label>
+                <span className="text-[11px]" style={{ color: 'var(--oasis-text-muted)' }}>
+                  Перекрашивает акценты, активную полосу вкладки и свечение фона
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* Left quick rail toggle */}
+          <section className="space-y-2.5">
+            <h3 className="text-xs font-semibold" style={{ color: 'var(--oasis-text)' }}>
+              Панель быстрого доступа
+            </h3>
+            <label
+              className="flex cursor-pointer items-center justify-between rounded-xl border px-3.5 py-2.5"
+              style={{
+                background: 'var(--oasis-surface)',
+                borderColor: 'var(--oasis-border)',
+              }}
+            >
+              <span className="flex items-center gap-2.5 text-xs" style={{ color: 'var(--oasis-text)' }}>
+                <PanelLeft className="h-4 w-4" style={{ color: 'var(--oasis-accent)' }} />
+                <span>Показывать боковую панель быстрого доступа слева</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={settings.showQuickRail}
+                onChange={(e) => onUpdateSettings({ showQuickRail: e.target.checked })}
+                className="h-4 w-4 cursor-pointer accent-[var(--oasis-accent)]"
+              />
+            </label>
           </section>
 
           {/* Search Engine */}

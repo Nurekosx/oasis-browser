@@ -1,6 +1,17 @@
 import type { OasisModuleId } from './module-contract.ts';
 
-export type OasisThemeId = 'sage' | 'sand' | 'night' | 'forest';
+export type OasisThemeId =
+  | 'sage'
+  | 'sand'
+  | 'sky'
+  | 'night'
+  | 'forest'
+  | 'gx-crimson'
+  | 'gx-cyber'
+  | 'gx-cyan'
+  | 'gx-emerald'
+  | 'gx-amber'
+  | 'gx-sakura';
 
 export type SearchEngineId = 'yandex' | 'google' | 'duckduckgo' | 'bing';
 
@@ -14,6 +25,7 @@ export interface TabState {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  audible?: boolean;
   muted?: boolean;
   suspended?: boolean;
 }
@@ -37,6 +49,8 @@ export interface VpnStatusState {
 
 export interface OasisSettings {
   theme: OasisThemeId;
+  customAccentColor: string;
+  showQuickRail: boolean;
   searchEngine: SearchEngineId;
   tabloTiles: TabloTile[];
   enabledModules: Record<OasisModuleId, boolean>;
@@ -47,6 +61,8 @@ export interface OasisSettings {
 
 export const DEFAULT_OASIS_SETTINGS: OasisSettings = {
   theme: 'sage',
+  customAccentColor: '',
+  showQuickRail: true,
   searchEngine: 'yandex',
   tabloTiles: [
     { id: 'yandex', title: 'Яндекс', url: 'https://ya.ru', color: '#4d7a64', iconText: 'Я' },

@@ -92,7 +92,12 @@ async function bootstrap(): Promise<void> {
   const router = new IpcRouter();
   ipcRouter = router;
 
-  const winManager = new WindowManager(uiPreloadPath, settingsStore.getSettings().focusDimLevel);
+  const initialSettings = settingsStore.getSettings();
+  const winManager = new WindowManager(
+    uiPreloadPath,
+    initialSettings.focusDimLevel,
+    initialSettings.showQuickRail,
+  );
   windowManager = winManager;
 
   const tabs = new TabManager(winManager, settingsStore, tabPreloadPath);
@@ -272,6 +277,17 @@ async function bootstrap(): Promise<void> {
 
   winManager.bindShortcuts({
     onNewTab: () => tabs.createTab(TABLO_URL, true),
+    onReopenClosedTab: () => {
+      tabs.reopenClosedTab();
+    },
+    onDuplicateActiveTab: () => {
+      const active = tabs.getActiveTab();
+      if (active) {
+        tabs.duplicateTab(active.id);
+      }
+    },
+    onActivateTabByIndex: (index) => tabs.activateTabByIndex(index),
+    onActivateLastTab: () => tabs.activateLastTab(),
     onCloseTab: () => {
       const active = tabs.getActiveTab();
       if (active) {
@@ -294,6 +310,10 @@ async function bootstrap(): Promise<void> {
         void modManager.setModuleEnabled('focus-mode', false);
       }
     },
+  });
+
+  winManager.bindCloseHandler(() => {
+    void performGracefulShutdown();
   });
 
   // Activate enabled registered modules (isolated per module so one error cannot prevent boot).
@@ -330,6 +350,58 @@ async function bootstrap(): Promise<void> {
   }
 }
 
+function performGracefulShutdown(): Promise<void> {
+  if (shuttingDown) {
+    return Promise.resolve();
+  }
+  shuttingDown = true;
+
+  // Hide the window immediately so clicking X feels instant.
+  try {
+    if (windowManager && !windowManager.baseWindow.isDestroyed()) {
+      windowManager.baseWindow.hide();
+    }
+  } catch {
+    // Ignore hide errors during shutdown.
+  }
+
+  // Unconditional watchdog so Oasis.exe can never hang in Task Manager.
+  const killer = setTimeout(() => {
+    app.exit(0);
+    process.exit(0);
+  }, 1200);
+  if (typeof killer.unref === 'function') {
+    killer.unref();
+  }
+
+  return (async (): Promise<void> => {
+    try {
+      if (moduleManager) {
+        const activeIds = moduleManager
+          .getAllStatuses()
+          .filter((s) => s.active)
+          .map((s) => s.id);
+        await Promise.race([
+          Promise.allSettled(
+            activeIds.map((id) => moduleManager!.deactivateModule(id, { persist: false })),
+          ),
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 800);
+          }),
+        ]);
+      }
+    } catch {
+      // Continue best-effort cleanup during shutdown.
+    } finally {
+      clearTimeout(killer);
+      tabManager?.disposeAll();
+      windowManager?.dispose();
+      ipcRouter?.disposeAll();
+      app.exit(0);
+    }
+  })();
+}
+
 app.on('second-instance', () => {
   if (windowManager && !windowManager.baseWindow.isDestroyed()) {
     if (windowManager.baseWindow.isMinimized()) {
@@ -340,37 +412,15 @@ app.on('second-instance', () => {
 });
 
 app.on('window-all-closed', () => {
-  app.quit();
+  void performGracefulShutdown();
 });
 
 app.on('before-quit', (event) => {
   if (shuttingDown) {
     return;
   }
-  shuttingDown = true;
   event.preventDefault();
-
-  const cleanup = async (): Promise<void> => {
-    try {
-      if (moduleManager) {
-        for (const status of moduleManager.getAllStatuses()) {
-          if (status.active) {
-            try {
-              await moduleManager.deactivateModule(status.id, { persist: false });
-            } catch {
-              // Continue best-effort cleanup during shutdown.
-            }
-          }
-        }
-      }
-    } finally {
-      tabManager?.disposeAll();
-      ipcRouter?.disposeAll();
-      app.exit(0);
-    }
-  };
-
-  void cleanup();
+  void performGracefulShutdown();
 });
 
 app.whenReady().then(() => {

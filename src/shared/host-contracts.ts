@@ -32,10 +32,20 @@ export interface DownloadItemState {
   updatedAt: number;
 }
 
+export interface ResourceStats {
+  rssMb: number;
+  heapMb: number;
+  totalTabs: number;
+  activeViews: number;
+  suspendedTabs: number;
+  closedCount: number;
+}
+
 export interface UiWindowState {
   topChromeHidden: boolean;
   fullscreen: boolean;
   sidebarOpen: boolean;
+  quickRailOpen: boolean;
   activePanel: SidebarPanelId;
   uiOverlayOpen: boolean;
   closeTabShortcutLocked: boolean;

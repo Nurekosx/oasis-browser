@@ -4,6 +4,7 @@ import type {
   BookmarkItem,
   DownloadItemState,
   HistoryEntry,
+  ResourceStats,
   SidebarPanelId,
   UiWindowState,
 } from '../shared/host-contracts.ts';
@@ -12,21 +13,26 @@ import type { ModuleStatus, OasisModuleId } from '../shared/module-contract.ts';
 import { DEFAULT_OASIS_SETTINGS } from '../shared/types.ts';
 import type {
   OasisSettings,
+  OasisThemeId,
   SearchEngineId,
   TabloTile,
   TabState,
   VpnStatusState,
 } from '../shared/types.ts';
 import { AddressBar } from './components/AddressBar';
+import { AllTabsPopover } from './components/AllTabsPopover';
 import { FocusExitPill } from './components/FocusExitPill';
 import { GameModeHud } from './components/GameModeHud';
 import { LibraryModal } from './components/LibraryModal';
 import type { LibraryTabId } from './components/LibraryModal';
 import { ModuleManagerModal } from './components/ModuleManagerModal';
+import { QuickSidebarRail } from './components/QuickSidebarRail';
 import { SettingsModal } from './components/SettingsModal';
 import { SidebarHost } from './components/SidebarHost';
 import { TabBar } from './components/TabBar';
+import { ThemeQuickPopover } from './components/ThemeQuickPopover';
 import { ZenTablo } from './components/ZenTablo';
+import { applyCustomAccentColor } from './utils/color';
 import { natureAudio } from './utils/nature-audio';
 import type { NatureSoundId } from './utils/nature-audio';
 
@@ -45,12 +51,21 @@ const INITIAL_UI_STATE: UiWindowState = {
   topChromeHidden: false,
   fullscreen: false,
   sidebarOpen: false,
+  quickRailOpen: true,
   activePanel: 'ai',
   uiOverlayOpen: false,
   closeTabShortcutLocked: false,
   focusModeActive: false,
   focusDimLevel: 0,
 };
+
+function getNormalizedHost(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, '').toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
 
 export function App() {
   const [tabs, setTabs] = useState<TabState[]>([]);
@@ -68,22 +83,73 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryTab, setLibraryTab] = useState<LibraryTabId>('bookmarks');
+  const [allTabsOpen, setAllTabsOpen] = useState(false);
+  const [themePopoverOpen, setThemePopoverOpen] = useState(false);
+  const [tabContextMenuOpen, setTabContextMenuOpen] = useState(false);
+  const [engineMenuOpen, setEngineMenuOpen] = useState(false);
+  const [resourceStats, setResourceStats] = useState<ResourceStats | null>(null);
   const [focusAddressSignal, setFocusAddressSignal] = useState(0);
 
   const [activeSound, setActiveSound] = useState<NatureSoundId | null>(null);
   const [soundVolume, setSoundVolume] = useState(0.25);
 
-  const anyModalOpen = modulesOpen || settingsOpen || libraryOpen;
+  const anyOverlayOpen =
+    modulesOpen ||
+    settingsOpen ||
+    libraryOpen ||
+    allTabsOpen ||
+    themePopoverOpen ||
+    tabContextMenuOpen ||
+    engineMenuOpen;
 
-  // Apply active theme CSS variables to document root.
+  // Apply active theme CSS variables and optional custom accent override to document root.
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme;
   }, [settings.theme]);
 
-  // Keep Main informed whenever modal overlays open/close so native tab WebContentsView hides cleanly.
   useEffect(() => {
-    void window.oasis.invoke(OASIS_IPC.ui.overlayState, anyModalOpen);
-  }, [anyModalOpen]);
+    applyCustomAccentColor(document.documentElement, settings.customAccentColor);
+  }, [settings.customAccentColor]);
+
+  // Keep Main informed whenever any modal or popover/menu opens so native tab WebContentsView hides cleanly.
+  useEffect(() => {
+    void window.oasis.invoke(OASIS_IPC.ui.overlayState, anyOverlayOpen);
+  }, [anyOverlayOpen]);
+
+  const refreshResourceStats = useCallback(async (): Promise<void> => {
+    try {
+      const next = await window.oasis.invoke<ResourceStats>(OASIS_IPC.ui.getResourceStats);
+      setResourceStats(next);
+    } catch {
+      // Ignore transient errors during shutdown.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!allTabsOpen) {
+      return;
+    }
+    void refreshResourceStats();
+    const timer = window.setInterval(() => {
+      void refreshResourceStats();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [allTabsOpen, refreshResourceStats]);
+
+  // Close popovers on Escape.
+  useEffect(() => {
+    if (!allTabsOpen && !themePopoverOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setAllTabsOpen(false);
+        setThemePopoverOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [allTabsOpen, themePopoverOpen]);
 
   // Cleanup nature audio on unmount.
   useEffect(() => {
@@ -237,6 +303,68 @@ export function App() {
     void window.oasis.invoke(OASIS_IPC.nav.go, input);
   }, []);
 
+  const handleOpenInNewTab = useCallback((input: string, activate = true): void => {
+    void window.oasis.invoke(OASIS_IPC.tabs.create, input, activate);
+  }, []);
+
+  const handleOpenOrFocusAppTab = useCallback(
+    (url: string): void => {
+      const targetHost = getNormalizedHost(url);
+      if (targetHost) {
+        const existing = tabs.find((tab) => {
+          const tabHost = getNormalizedHost(tab.url);
+          return tabHost === targetHost || Boolean(tabHost && tabHost.endsWith(`.${targetHost}`));
+        });
+        if (existing) {
+          void window.oasis.invoke(OASIS_IPC.tabs.activate, existing.id);
+          return;
+        }
+      }
+      void window.oasis.invoke(OASIS_IPC.tabs.create, url, true);
+    },
+    [tabs],
+  );
+
+  const handleToggleQuickRail = useCallback((): void => {
+    void window.oasis.invoke(OASIS_IPC.ui.setQuickRail, !uiState.quickRailOpen);
+  }, [uiState.quickRailOpen]);
+
+  const handleReopenClosedTab = useCallback(async (): Promise<void> => {
+    await window.oasis.invoke(OASIS_IPC.tabs.reopenClosed);
+    void refreshResourceStats();
+  }, [refreshResourceStats]);
+
+  const handleCloseDuplicateTabs = useCallback(async (): Promise<number> => {
+    const count = await window.oasis.invoke<number>(OASIS_IPC.tabs.closeDuplicates);
+    void refreshResourceStats();
+    return count;
+  }, [refreshResourceStats]);
+
+  const handleSuspendBackgroundTabs = useCallback(async (): Promise<number> => {
+    const candidates = tabs.filter(
+      (t) => !t.active && !t.pinned && t.url !== TABLO_URL && !t.suspended,
+    );
+    const results = await Promise.all(
+      candidates.map((t) => window.oasis.invoke<boolean>(OASIS_IPC.tabs.suspendOne, t.id)),
+    );
+    const count = results.filter(Boolean).length;
+    void refreshResourceStats();
+    return count;
+  }, [refreshResourceStats, tabs]);
+
+  const handleClearCache = useCallback(async (): Promise<void> => {
+    await window.oasis.invoke(OASIS_IPC.ui.clearCache);
+    void refreshResourceStats();
+  }, [refreshResourceStats]);
+
+  const handleOpenManyTabs = useCallback(
+    async (urls: string[]): Promise<void> => {
+      await window.oasis.invoke(OASIS_IPC.tabs.openMany, urls);
+      void refreshResourceStats();
+    },
+    [refreshResourceStats],
+  );
+
   const handleToggleSidebarPanel = useCallback(
     (panel: SidebarPanelId): void => {
       const shouldClose = uiState.sidebarOpen && uiState.activePanel === panel;
@@ -328,15 +456,41 @@ export function App() {
             tabs={tabs}
             focusModeActive={uiState.focusModeActive}
             gameModeActive={gameModeActive}
+            quickRailOpen={uiState.quickRailOpen}
+            allTabsOpen={allTabsOpen}
+            themePopoverOpen={themePopoverOpen}
+            onToggleQuickRail={handleToggleQuickRail}
             onCreateTab={() => void window.oasis.invoke(OASIS_IPC.tabs.create, TABLO_URL, true)}
+            onCreateTabAfter={(afterId) =>
+              void window.oasis.invoke(OASIS_IPC.tabs.createAfter, afterId, TABLO_URL, true)
+            }
+            onDuplicateTab={(id) => void window.oasis.invoke(OASIS_IPC.tabs.duplicate, id)}
+            onReopenClosedTab={() => void handleReopenClosedTab()}
             onActivateTab={(id) => void window.oasis.invoke(OASIS_IPC.tabs.activate, id)}
             onCloseTab={(id) => void window.oasis.invoke(OASIS_IPC.tabs.close, id)}
+            onCloseOtherTabs={(keepId) =>
+              void window.oasis.invoke(OASIS_IPC.tabs.closeOthers, keepId)
+            }
+            onCloseTabsToRight={(fromId) =>
+              void window.oasis.invoke(OASIS_IPC.tabs.closeRight, fromId)
+            }
             onTogglePinTab={(id) => void window.oasis.invoke(OASIS_IPC.tabs.pin, id)}
+            onToggleMuteTab={(id) => void window.oasis.invoke(OASIS_IPC.tabs.mute, id)}
+            onSuspendTab={(id) => void window.oasis.invoke(OASIS_IPC.tabs.suspendOne, id)}
             onReorderTabs={(fromId, toId) =>
               void window.oasis.invoke(OASIS_IPC.tabs.reorder, fromId, toId)
             }
+            onToggleAllTabs={() => {
+              setThemePopoverOpen(false);
+              setAllTabsOpen((prev) => !prev);
+            }}
+            onToggleThemePopover={() => {
+              setAllTabsOpen(false);
+              setThemePopoverOpen((prev) => !prev);
+            }}
             onToggleFocus={() => void window.oasis.invoke(OASIS_IPC.ui.focusToggle)}
             onToggleGameMode={handleToggleGameMode}
+            onMenuOpenChange={setTabContextMenuOpen}
           />
           <AddressBar
             activeTab={activeTab}
@@ -350,6 +504,7 @@ export function App() {
             vaultEnabled={vaultEnabled}
             gameModeActive={gameModeActive}
             onNavigate={handleNavigate}
+            onOpenInNewTab={(input) => handleOpenInNewTab(input, true)}
             onBack={() => void window.oasis.invoke(OASIS_IPC.nav.back)}
             onForward={() => void window.oasis.invoke(OASIS_IPC.nav.forward)}
             onReload={() => void window.oasis.invoke(OASIS_IPC.nav.reload)}
@@ -369,26 +524,58 @@ export function App() {
             }
             onToggleSidebarPanel={handleToggleSidebarPanel}
             onOpenLibrary={() => {
+              setAllTabsOpen(false);
+              setThemePopoverOpen(false);
               setModulesOpen(false);
               setSettingsOpen(false);
               setLibraryOpen(true);
             }}
             onOpenModules={() => {
+              setAllTabsOpen(false);
+              setThemePopoverOpen(false);
               setLibraryOpen(false);
               setSettingsOpen(false);
               setModulesOpen(true);
             }}
             onOpenSettings={() => {
+              setAllTabsOpen(false);
+              setThemePopoverOpen(false);
+              setLibraryOpen(false);
+              setModulesOpen(false);
+              setSettingsOpen(true);
+            }}
+            onMenuOpenChange={setEngineMenuOpen}
+          />
+        </header>
+      )}
+
+      {/* Main content area + optional left quick rail & right sidebar */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {!showGameModeHud && !uiState.fullscreen && !uiState.topChromeHidden && uiState.quickRailOpen && (
+          <QuickSidebarRail
+            activeUrl={activeTab?.url}
+            sidebarOpen={uiState.sidebarOpen}
+            activePanel={uiState.activePanel}
+            activeSound={activeSound}
+            themePopoverOpen={themePopoverOpen}
+            onGoHome={() => handleNavigate(TABLO_URL)}
+            onOpenAppTab={handleOpenOrFocusAppTab}
+            onToggleSidebarPanel={handleToggleSidebarPanel}
+            onToggleSound={() => handleToggleSound(activeSound ?? 'rain')}
+            onToggleThemePopover={() => {
+              setAllTabsOpen(false);
+              setThemePopoverOpen((prev) => !prev);
+            }}
+            onOpenSettings={() => {
+              setAllTabsOpen(false);
+              setThemePopoverOpen(false);
               setLibraryOpen(false);
               setModulesOpen(false);
               setSettingsOpen(true);
             }}
           />
-        </header>
-      )}
+        )}
 
-      {/* Main content area + optional right sidebar */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
         <main className="relative min-w-0 flex-1 overflow-hidden">
           {isTablo ? (
             <ZenTablo
@@ -398,6 +585,7 @@ export function App() {
               activeSound={activeSound}
               soundVolume={soundVolume}
               onNavigate={handleNavigate}
+              onOpenInNewTab={handleOpenInNewTab}
               onSaveTiles={handleSaveTiles}
               onToggleSound={handleToggleSound}
               onChangeSoundVolume={handleChangeSoundVolume}
@@ -433,7 +621,32 @@ export function App() {
         )}
       </div>
 
-      {/* Modals (hide native tab WebContentsView automatically via uiOverlayOpen) */}
+      {/* Popovers & Modals (hide native tab WebContentsView automatically via uiOverlayOpen) */}
+      {allTabsOpen && (
+        <AllTabsPopover
+          tabs={tabs}
+          stats={resourceStats}
+          onActivateTab={(id) => void window.oasis.invoke(OASIS_IPC.tabs.activate, id)}
+          onCloseTab={(id) => void window.oasis.invoke(OASIS_IPC.tabs.close, id)}
+          onReopenClosed={handleReopenClosedTab}
+          onCloseDuplicates={handleCloseDuplicateTabs}
+          onSuspendBackground={handleSuspendBackgroundTabs}
+          onClearCache={handleClearCache}
+          onOpenMany={handleOpenManyTabs}
+          onClose={() => setAllTabsOpen(false)}
+        />
+      )}
+
+      {themePopoverOpen && (
+        <ThemeQuickPopover
+          activeTheme={settings.theme}
+          customAccentColor={settings.customAccentColor}
+          onSelectTheme={(theme: OasisThemeId) => handleUpdateSettings({ theme })}
+          onChangeCustomAccent={(hex) => handleUpdateSettings({ customAccentColor: hex })}
+          onClose={() => setThemePopoverOpen(false)}
+        />
+      )}
+
       {modulesOpen && (
         <ModuleManagerModal
           modules={modules}

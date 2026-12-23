@@ -3,13 +3,19 @@ import path from 'node:path';
 import { app, session, WebContentsView } from 'electron';
 import type { Session } from 'electron';
 import { TABLO_URL } from '../shared/constants.ts';
-import type { DownloadItemState, ITabController } from '../shared/host-contracts.ts';
+import type { DownloadItemState, ITabController, ResourceStats } from '../shared/host-contracts.ts';
 import { OASIS_IPC } from '../shared/ipc-channels.ts';
 import type { Disposable } from '../shared/module-contract.ts';
 import type { TabState } from '../shared/types.ts';
 import type { SettingsStore } from './storage.ts';
+import { findDuplicateTabIds } from './tab-utils.ts';
 import { isAllowedWebUrl, isTabloUrl, resolveAddressInput } from './url-resolver.ts';
 import type { WindowManager } from './window-manager.ts';
+
+export { findDuplicateTabIds } from './tab-utils.ts';
+
+const MAX_CLOSED_TAB_URLS = 25;
+const MAX_OPEN_MANY_BATCH = 30;
 
 interface InternalTab {
   state: TabState;
@@ -22,6 +28,7 @@ export class TabManager implements ITabController {
   private readonly settingsStore: SettingsStore;
   private readonly tabPreloadPath: string;
   private readonly tabs: InternalTab[] = [];
+  private readonly closedTabUrls: string[] = [];
   private activeTabId: string | null = null;
   private readonly tabLoadedListeners: Set<(tabId: string, url: string) => void> = new Set();
   private downloadListenerAttached = false;
@@ -61,45 +68,201 @@ export class TabManager implements ITabController {
   }
 
   createTab(url: string = TABLO_URL, activate = true): TabState {
-    const searchEngine = this.settingsStore.getSettings().searchEngine;
-    const resolved = resolveAddressInput(url, searchEngine);
-    const id = crypto.randomUUID();
-    const isTablo = isTabloUrl(resolved);
+    return this.insertTab(url, activate);
+  }
 
-    const internal: InternalTab = {
-      state: {
-        id,
-        title: isTablo ? 'Табло' : resolved,
-        url: resolved,
-        pinned: false,
-        active: false,
-        loading: !isTablo,
-        canGoBack: false,
-        canGoForward: false,
-        muted: false,
-        suspended: false,
-      },
-      view: null,
-      cssKeys: new Map(),
-    };
+  createTabAfter(afterId: string, url: string = TABLO_URL, activate = true): TabState {
+    const idx = this.tabs.findIndex((t) => t.state.id === afterId);
+    if (idx < 0) {
+      return this.insertTab(url, activate);
+    }
+    return this.insertTab(url, activate, idx + 1);
+  }
 
-    this.tabs.push(internal);
+  duplicateTab(id: string): TabState | null {
+    const target = this.tabs.find((t) => t.state.id === id);
+    if (!target) {
+      return null;
+    }
+    return this.createTabAfter(id, target.state.url, true);
+  }
 
-    if (!isTablo) {
-      this.ensureViewForTab(internal);
-      void internal.view?.webContents.loadURL(resolved).catch(() => {
-        internal.state.loading = false;
+  openManyTabs(urls: string[]): TabState[] {
+    const cleaned = urls
+      .filter((u): u is string => typeof u === 'string')
+      .map((u) => u.trim())
+      .filter((u) => u.length > 0)
+      .slice(0, MAX_OPEN_MANY_BATCH);
+    const created: TabState[] = [];
+    for (let i = 0; i < cleaned.length; i += 1) {
+      created.push(this.insertTab(cleaned[i], i === 0));
+    }
+    return created;
+  }
+
+  getClosedTabCount(): number {
+    return this.closedTabUrls.length;
+  }
+
+  reopenClosedTab(): TabState | null {
+    const url = this.closedTabUrls.pop();
+    if (!url) {
+      return null;
+    }
+    return this.createTab(url, true);
+  }
+
+  toggleMuteTab(id: string): TabState | null {
+    const target = this.tabs.find((t) => t.state.id === id);
+    if (!target) {
+      return null;
+    }
+    const nextMuted = !Boolean(target.state.muted);
+    target.state.muted = nextMuted;
+    if (target.view && !target.view.webContents.isDestroyed()) {
+      target.view.webContents.setAudioMuted(nextMuted);
+    }
+    this.emitTabsChanged();
+    return { ...target.state };
+  }
+
+  suspendTab(id: string): boolean {
+    const target = this.tabs.find((t) => t.state.id === id);
+    if (!target || target.state.id === this.activeTabId || isTabloUrl(target.state.url) || !target.view) {
+      return false;
+    }
+    this.destroyTabView(target);
+    target.state.suspended = true;
+    target.state.loading = false;
+    target.state.audible = false;
+    this.emitTabsChanged();
+    return true;
+  }
+
+  closeOtherTabs(keepId: string): number {
+    const keepExists = this.tabs.some((t) => t.state.id === keepId);
+    if (!keepExists) {
+      return 0;
+    }
+    let closed = 0;
+    let activeRemoved = false;
+    for (let i = this.tabs.length - 1; i >= 0; i -= 1) {
+      const tab = this.tabs[i];
+      if (tab.state.id === keepId || tab.state.pinned) {
+        continue;
+      }
+      if (tab.state.id === this.activeTabId) {
+        activeRemoved = true;
+      }
+      this.recordClosedUrl(tab.state.url);
+      this.destroyTabView(tab);
+      this.tabs.splice(i, 1);
+      closed += 1;
+    }
+    if (closed > 0) {
+      if (activeRemoved) {
+        this.setActiveInternal(keepId);
+      } else {
         this.emitTabsChanged();
-      });
+      }
     }
+    return closed;
+  }
 
-    if (activate || !this.activeTabId) {
-      this.setActiveInternal(id);
-    } else {
-      this.emitTabsChanged();
+  closeTabsToRight(fromId: string): number {
+    const fromIndex = this.tabs.findIndex((t) => t.state.id === fromId);
+    if (fromIndex < 0) {
+      return 0;
     }
+    let closed = 0;
+    let activeRemoved = false;
+    for (let i = this.tabs.length - 1; i > fromIndex; i -= 1) {
+      const tab = this.tabs[i];
+      if (tab.state.pinned) {
+        continue;
+      }
+      if (tab.state.id === this.activeTabId) {
+        activeRemoved = true;
+      }
+      this.recordClosedUrl(tab.state.url);
+      this.destroyTabView(tab);
+      this.tabs.splice(i, 1);
+      closed += 1;
+    }
+    if (closed > 0) {
+      if (activeRemoved) {
+        this.setActiveInternal(fromId);
+      } else {
+        this.emitTabsChanged();
+      }
+    }
+    return closed;
+  }
 
-    return { ...internal.state };
+  closeDuplicateTabs(): number {
+    const dupIds = new Set(findDuplicateTabIds(this.tabs.map((t) => t.state)));
+    if (dupIds.size === 0) {
+      return 0;
+    }
+    let closed = 0;
+    for (let i = this.tabs.length - 1; i >= 0; i -= 1) {
+      const tab = this.tabs[i];
+      if (!dupIds.has(tab.state.id)) {
+        continue;
+      }
+      this.recordClosedUrl(tab.state.url);
+      this.destroyTabView(tab);
+      this.tabs.splice(i, 1);
+      closed += 1;
+    }
+    if (closed > 0) {
+      if (!this.activeTabId || !this.tabs.some((t) => t.state.id === this.activeTabId)) {
+        if (this.tabs.length > 0) {
+          this.setActiveInternal(this.tabs[0].state.id);
+        } else {
+          this.createTab(TABLO_URL, true);
+        }
+      } else {
+        this.emitTabsChanged();
+      }
+    }
+    return closed;
+  }
+
+  activateTabByIndex(index: number): void {
+    if (index < 0 || index >= this.tabs.length) {
+      return;
+    }
+    this.setActiveInternal(this.tabs[index].state.id);
+  }
+
+  activateLastTab(): void {
+    if (this.tabs.length === 0) {
+      return;
+    }
+    this.setActiveInternal(this.tabs[this.tabs.length - 1].state.id);
+  }
+
+  getResourceStats(): ResourceStats {
+    const mem = process.memoryUsage();
+    let activeViews = 0;
+    let suspendedTabs = 0;
+    for (const tab of this.tabs) {
+      if (tab.view && !tab.view.webContents.isDestroyed()) {
+        activeViews += 1;
+      }
+      if (tab.state.suspended) {
+        suspendedTabs += 1;
+      }
+    }
+    return {
+      rssMb: Math.round(mem.rss / (1024 * 1024)),
+      heapMb: Math.round(mem.heapUsed / (1024 * 1024)),
+      totalTabs: this.tabs.length,
+      activeViews,
+      suspendedTabs,
+      closedCount: this.closedTabUrls.length,
+    };
   }
 
   closeTab(id: string): void {
@@ -110,6 +273,7 @@ export class TabManager implements ITabController {
 
     const [removed] = this.tabs.splice(index, 1);
     const wasActive = removed.state.id === this.activeTabId;
+    this.recordClosedUrl(removed.state.url);
     this.destroyTabView(removed);
 
     if (this.tabs.length === 0) {
@@ -187,6 +351,7 @@ export class TabManager implements ITabController {
       active.state.loading = false;
       active.state.canGoBack = false;
       active.state.canGoForward = false;
+      active.state.audible = false;
       active.state.suspended = false;
       this.windowManager.relayout();
       this.emitTabsChanged();
@@ -319,6 +484,7 @@ export class TabManager implements ITabController {
       this.destroyTabView(tab);
       tab.state.suspended = true;
       tab.state.loading = false;
+      tab.state.audible = false;
       count += 1;
     }
     if (count > 0) {
@@ -365,6 +531,65 @@ export class TabManager implements ITabController {
     }
     this.tabs.length = 0;
     this.tabLoadedListeners.clear();
+  }
+
+  private insertTab(url: string, activate: boolean, insertAt?: number): TabState {
+    const searchEngine = this.settingsStore.getSettings().searchEngine;
+    const resolved = resolveAddressInput(url, searchEngine);
+    const id = crypto.randomUUID();
+    const isTablo = isTabloUrl(resolved);
+
+    const internal: InternalTab = {
+      state: {
+        id,
+        title: isTablo ? 'Табло' : resolved,
+        url: resolved,
+        pinned: false,
+        active: false,
+        loading: !isTablo,
+        canGoBack: false,
+        canGoForward: false,
+        audible: false,
+        muted: false,
+        suspended: false,
+      },
+      view: null,
+      cssKeys: new Map(),
+    };
+
+    if (typeof insertAt === 'number' && insertAt >= 0 && insertAt < this.tabs.length) {
+      this.tabs.splice(insertAt, 0, internal);
+      this.sortPinnedFirst();
+    } else {
+      this.tabs.push(internal);
+    }
+
+    if (!isTablo) {
+      this.ensureViewForTab(internal);
+      void internal.view?.webContents.loadURL(resolved).catch(() => {
+        internal.state.loading = false;
+        this.emitTabsChanged();
+      });
+    }
+
+    if (activate || !this.activeTabId) {
+      this.setActiveInternal(id);
+    } else {
+      this.emitTabsChanged();
+    }
+
+    return { ...internal.state };
+  }
+
+  private recordClosedUrl(url: string): void {
+    const trimmed = url.trim();
+    if (!trimmed || isTabloUrl(trimmed)) {
+      return;
+    }
+    this.closedTabUrls.push(trimmed);
+    if (this.closedTabUrls.length > MAX_CLOSED_TAB_URLS) {
+      this.closedTabUrls.shift();
+    }
   }
 
   private getActiveInternalTab(): InternalTab | null {
@@ -427,6 +652,9 @@ export class TabManager implements ITabController {
     const wc = view.webContents;
 
     wc.setBackgroundThrottling(tab.state.active ? this.activeTabBackgroundThrottling : true);
+    if (tab.state.muted) {
+      wc.setAudioMuted(true);
+    }
     this.windowManager.attachShortcutListener(wc);
     this.windowManager.ensureTabViewInWindow(view);
 
@@ -523,6 +751,13 @@ export class TabManager implements ITabController {
     });
 
     wc.on('media-started-playing', () => {
+      tab.state.audible = true;
+      tab.state.muted = wc.isAudioMuted();
+      this.emitTabsChanged();
+    });
+
+    wc.on('media-paused', () => {
+      tab.state.audible = false;
       tab.state.muted = wc.isAudioMuted();
       this.emitTabsChanged();
     });
@@ -534,12 +769,26 @@ export class TabManager implements ITabController {
     const view = tab.view;
     tab.view = null;
     tab.cssKeys.clear();
+    tab.state.audible = false;
     if (!view) {
       return;
     }
     this.windowManager.removeTabViewFromWindow(view);
     if (!view.webContents.isDestroyed()) {
-      view.webContents.close();
+      try {
+        view.webContents.close({ waitForBeforeUnload: false });
+      } catch {
+        try {
+          view.webContents.close();
+        } catch {
+          // Ignore close errors during teardown.
+        }
+      }
+      try {
+        (view.webContents as unknown as { destroy?: () => void }).destroy?.();
+      } catch {
+        // Ignore destroy errors during teardown.
+      }
     }
   }
 

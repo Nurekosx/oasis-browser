@@ -8,7 +8,7 @@ import type {
 } from '../shared/host-contracts.ts';
 import type { OasisModuleId } from '../shared/module-contract.ts';
 import { DEFAULT_OASIS_SETTINGS } from '../shared/types.ts';
-import type { OasisSettings, TabloTile } from '../shared/types.ts';
+import type { OasisSettings, OasisThemeId, TabloTile } from '../shared/types.ts';
 
 const MAX_HISTORY_ENTRIES = 500;
 const MAX_DOWNLOAD_ENTRIES = 200;
@@ -22,6 +22,8 @@ interface PersistedData extends OasisSettings {
 
 const CORE_SETTING_KEYS = new Set([
   'theme',
+  'customAccentColor',
+  'showQuickRail',
   'searchEngine',
   'tabloTiles',
   'enabledModules',
@@ -41,6 +43,8 @@ const RESERVED_PERSISTED_KEYS = new Set([
 function cloneDefaultSettings(): OasisSettings {
   return {
     theme: DEFAULT_OASIS_SETTINGS.theme,
+    customAccentColor: DEFAULT_OASIS_SETTINGS.customAccentColor,
+    showQuickRail: DEFAULT_OASIS_SETTINGS.showQuickRail,
     searchEngine: DEFAULT_OASIS_SETTINGS.searchEngine,
     tabloTiles: DEFAULT_OASIS_SETTINGS.tabloTiles.map((tile) => ({ ...tile })),
     enabledModules: { ...DEFAULT_OASIS_SETTINGS.enabledModules },
@@ -69,16 +73,38 @@ const KNOWN_MODULE_IDS: OasisModuleId[] = [
   'adblock',
 ];
 
+const VALID_THEMES = new Set<OasisThemeId>([
+  'sage',
+  'sand',
+  'sky',
+  'night',
+  'forest',
+  'gx-crimson',
+  'gx-cyber',
+  'gx-cyan',
+  'gx-emerald',
+  'gx-amber',
+  'gx-sakura',
+]);
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
 function sanitizeSettings(raw: Partial<OasisSettings>): OasisSettings {
   const base = cloneDefaultSettings();
 
-  if (
-    raw.theme === 'sage' ||
-    raw.theme === 'sand' ||
-    raw.theme === 'night' ||
-    raw.theme === 'forest'
-  ) {
-    base.theme = raw.theme;
+  if (typeof raw.theme === 'string' && VALID_THEMES.has(raw.theme as OasisThemeId)) {
+    base.theme = raw.theme as OasisThemeId;
+  }
+
+  if (typeof raw.customAccentColor === 'string') {
+    const trimmed = raw.customAccentColor.trim();
+    if (trimmed === '' || HEX_COLOR_RE.test(trimmed)) {
+      base.customAccentColor = trimmed.toLowerCase();
+    }
+  }
+
+  if (typeof raw.showQuickRail === 'boolean') {
+    base.showQuickRail = raw.showQuickRail;
   }
 
   if (

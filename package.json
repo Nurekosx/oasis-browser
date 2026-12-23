@@ -10,7 +10,7 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/module-manager.test.ts tests/ai-agents.test.ts tests/translator.test.ts tests/network-ru.test.ts tests/vault-gamemode.test.ts",
+    "test": "node --test tests/module-manager.test.ts tests/ai-agents.test.ts tests/translator.test.ts tests/network-ru.test.ts tests/vault-gamemode.test.ts tests/tabs-and-themes.test.ts",
     "dist:win": "electron-vite build && electron-builder --win --x64"
   },
   "build": {

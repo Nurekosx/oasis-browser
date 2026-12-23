@@ -1,4 +1,5 @@
 import {
+  ArrowUpRight,
   CloudRain,
   Plus,
   Search,
@@ -23,6 +24,7 @@ interface ZenTabloProps {
   activeSound: NatureSoundId | null;
   soundVolume: number;
   onNavigate: (input: string) => void;
+  onOpenInNewTab: (input: string, activate?: boolean) => void;
   onSaveTiles: (tiles: TabloTile[]) => void;
   onToggleSound: (soundId: NatureSoundId) => void;
   onChangeSoundVolume: (volume: number) => void;
@@ -58,6 +60,7 @@ export function ZenTablo({
   activeSound,
   soundVolume,
   onNavigate,
+  onOpenInNewTab,
   onSaveTiles,
   onToggleSound,
   onChangeSoundVolume,
@@ -170,7 +173,17 @@ export function ZenTablo({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={`Поиск в ${currentEngine.label} или адрес сайта…`}
+            onKeyDown={(e) => {
+              if ((e.altKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                const trimmed = query.trim();
+                if (trimmed) {
+                  onOpenInNewTab(trimmed, true);
+                  setQuery('');
+                }
+              }
+            }}
+            placeholder={`Поиск в ${currentEngine.label} или адрес сайта… (Alt+Enter — в новой вкладке)`}
             className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:opacity-60"
             style={{ color: 'var(--oasis-text)' }}
           />
@@ -193,7 +206,21 @@ export function ZenTablo({
             {tiles.map((tile) => (
               <div
                 key={tile.id}
-                onClick={() => onNavigate(tile.url)}
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey) {
+                    e.preventDefault();
+                    onOpenInNewTab(tile.url, false);
+                  } else {
+                    onNavigate(tile.url);
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    onOpenInNewTab(tile.url, false);
+                  }
+                }}
+                title={`${tile.title} (СКМ / Ctrl+клик — в фоновой вкладке)`}
                 className="group relative flex cursor-pointer flex-col items-center gap-2 rounded-2xl border p-3.5 transition-all hover:-translate-y-0.5"
                 style={{
                   background: 'var(--oasis-surface)',
@@ -201,6 +228,22 @@ export function ZenTablo({
                   backdropFilter: 'blur(8px)',
                 }}
               >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenInNewTab(tile.url, false);
+                  }}
+                  title="Открыть в новой фоновой вкладке"
+                  aria-label="Открыть в новой фоновой вкладке"
+                  className="absolute top-1.5 left-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-85 hover:opacity-100"
+                  style={{
+                    background: 'var(--oasis-surface-hover)',
+                    color: 'var(--oasis-accent)',
+                  }}
+                >
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
                 <button
                   type="button"
                   onClick={(e) => {

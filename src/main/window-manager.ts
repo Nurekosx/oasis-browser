@@ -2,6 +2,7 @@ import { BaseWindow, WebContentsView } from 'electron';
 import type { WebContents } from 'electron';
 import {
   FOCUS_STRIP_HEIGHT,
+  LEFT_RAIL_WIDTH,
   SIDEBAR_WIDTH,
   TOP_CHROME_HEIGHT,
 } from '../shared/constants.ts';
@@ -15,6 +16,10 @@ import type { Disposable } from '../shared/module-contract.ts';
 
 export interface ShortcutHandlers {
   onNewTab: () => void;
+  onReopenClosedTab: () => void;
+  onDuplicateActiveTab: () => void;
+  onActivateTabByIndex: (index: number) => void;
+  onActivateLastTab: () => void;
   onCloseTab: () => void;
   onFocusAddress: () => void;
   onCycleTab: (direction: 1 | -1) => void;
@@ -41,11 +46,16 @@ export class WindowManager implements IWindowController {
     null;
   private readonly attachedShortcutWebContents: WeakSet<WebContents> = new WeakSet();
 
-  constructor(uiPreloadPath: string, initialFocusDimLevel = 0) {
+  constructor(
+    uiPreloadPath: string,
+    initialFocusDimLevel = 0,
+    initialQuickRailOpen = true,
+  ) {
     this.state = {
       topChromeHidden: false,
       fullscreen: false,
       sidebarOpen: false,
+      quickRailOpen: initialQuickRailOpen,
       activePanel: 'ai',
       uiOverlayOpen: false,
       closeTabShortcutLocked: false,
@@ -106,6 +116,57 @@ export class WindowManager implements IWindowController {
     this.shortcuts = handlers;
   }
 
+  bindCloseHandler(onClose: () => void): void {
+    this.baseWindow.on('close', () => {
+      onClose();
+    });
+    this.baseWindow.on('closed', () => {
+      onClose();
+    });
+  }
+
+  dispose(): void {
+    if (!this.baseWindow.isDestroyed()) {
+      try {
+        this.baseWindow.hide();
+      } catch {
+        // Ignore hide errors during shutdown.
+      }
+      try {
+        for (const child of [...this.baseWindow.contentView.children]) {
+          this.baseWindow.contentView.removeChildView(child);
+        }
+      } catch {
+        // Ignore child removal errors during shutdown.
+      }
+    }
+
+    if (!this.uiView.webContents.isDestroyed()) {
+      try {
+        this.uiView.webContents.close({ waitForBeforeUnload: false });
+      } catch {
+        try {
+          this.uiView.webContents.close();
+        } catch {
+          // Ignore close errors during shutdown.
+        }
+      }
+      try {
+        (this.uiView.webContents as unknown as { destroy?: () => void }).destroy?.();
+      } catch {
+        // Ignore destroy errors during shutdown.
+      }
+    }
+
+    if (!this.baseWindow.isDestroyed()) {
+      try {
+        this.baseWindow.destroy();
+      } catch {
+        // Ignore destroy errors during shutdown.
+      }
+    }
+  }
+
   attachShortcutListener(contents: WebContents): void {
     if (this.attachedShortcutWebContents.has(contents)) {
       return;
@@ -118,17 +179,30 @@ export class WindowManager implements IWindowController {
       }
 
       const key = input.key.toLowerCase();
+      const code = input.code;
       const ctrl = input.control || input.meta;
       const shift = input.shift;
       const alt = input.alt;
 
-      if (ctrl && !shift && !alt && key === 't') {
+      if (ctrl && !shift && !alt && (key === 't' || code === 'KeyT')) {
         event.preventDefault();
         this.shortcuts.onNewTab();
         return;
       }
 
-      if (ctrl && !shift && !alt && key === 'w') {
+      if (ctrl && shift && !alt && (key === 't' || code === 'KeyT')) {
+        event.preventDefault();
+        this.shortcuts.onReopenClosedTab();
+        return;
+      }
+
+      if (ctrl && shift && !alt && (key === 'k' || code === 'KeyK')) {
+        event.preventDefault();
+        this.shortcuts.onDuplicateActiveTab();
+        return;
+      }
+
+      if (ctrl && !shift && !alt && (key === 'w' || code === 'KeyW')) {
         if (!this.state.closeTabShortcutLocked) {
           event.preventDefault();
           this.shortcuts.onCloseTab();
@@ -138,20 +212,39 @@ export class WindowManager implements IWindowController {
         return;
       }
 
-      if (ctrl && !shift && !alt && key === 'l') {
+      if (ctrl && !shift && !alt && (key === 'l' || code === 'KeyL')) {
         event.preventDefault();
         this.uiView.webContents.focus();
         this.shortcuts.onFocusAddress();
         return;
       }
 
-      if (ctrl && !alt && key === 'tab') {
+      if (ctrl && !shift && !alt) {
+        const digitMatch = /^Digit([1-9])$/.exec(code);
+        const digitNum = digitMatch
+          ? Number(digitMatch[1])
+          : key >= '1' && key <= '9'
+            ? Number(key)
+            : 0;
+        if (digitNum >= 1 && digitNum <= 8) {
+          event.preventDefault();
+          this.shortcuts.onActivateTabByIndex(digitNum - 1);
+          return;
+        }
+        if (digitNum === 9) {
+          event.preventDefault();
+          this.shortcuts.onActivateLastTab();
+          return;
+        }
+      }
+
+      if (ctrl && !alt && (key === 'tab' || code === 'Tab')) {
         event.preventDefault();
         this.shortcuts.onCycleTab(shift ? -1 : 1);
         return;
       }
 
-      if (key === 'f5' || (ctrl && !shift && !alt && key === 'r')) {
+      if (key === 'f5' || (ctrl && !shift && !alt && (key === 'r' || code === 'KeyR'))) {
         event.preventDefault();
         this.shortcuts.onReload();
         return;
@@ -163,7 +256,7 @@ export class WindowManager implements IWindowController {
         return;
       }
 
-      if (ctrl && shift && !alt && key === 'f') {
+      if (ctrl && shift && !alt && (key === 'f' || code === 'KeyF')) {
         event.preventDefault();
         this.shortcuts.onToggleFocusMode();
         return;
@@ -231,6 +324,15 @@ export class WindowManager implements IWindowController {
     if (!this.baseWindow.isDestroyed()) {
       this.baseWindow.setFullScreen(fullscreen);
     }
+    this.relayout();
+    this.emitState();
+  }
+
+  setQuickRailOpen(open: boolean): void {
+    if (this.state.quickRailOpen === open) {
+      return;
+    }
+    this.state = { ...this.state, quickRailOpen: open };
     this.relayout();
     this.emitState();
   }
@@ -308,6 +410,10 @@ export class WindowManager implements IWindowController {
     this.uiView.setBounds({ x: 0, y: 0, width, height });
 
     const topOffset = this.computeTopOffset();
+    const leftOffset =
+      !this.state.fullscreen && !this.state.topChromeHidden && this.state.quickRailOpen
+        ? LEFT_RAIL_WIDTH
+        : 0;
     const rightSidebarWidth = this.state.sidebarOpen ? SIDEBAR_WIDTH : 0;
     const shouldShowTab = Boolean(activeView) && !isTablo && !this.state.uiOverlayOpen;
 
@@ -317,9 +423,9 @@ export class WindowManager implements IWindowController {
       }
       if (shouldShowTab && child === activeView) {
         child.setBounds({
-          x: 0,
+          x: leftOffset,
           y: topOffset,
-          width: Math.max(0, width - rightSidebarWidth),
+          width: Math.max(0, width - leftOffset - rightSidebarWidth),
           height: Math.max(0, height - topOffset),
         });
         child.setVisible(true);

@@ -34,6 +34,7 @@ interface AddressBarProps {
   vaultEnabled: boolean;
   gameModeActive: boolean;
   onNavigate: (input: string) => void;
+  onOpenInNewTab: (input: string) => void;
   onBack: () => void;
   onForward: () => void;
   onReload: () => void;
@@ -45,6 +46,7 @@ interface AddressBarProps {
   onOpenLibrary: () => void;
   onOpenModules: () => void;
   onOpenSettings: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
 }
 
 const ENGINE_ORDER: SearchEngineId[] = ['yandex', 'google', 'duckduckgo', 'bing'];
@@ -61,6 +63,7 @@ export function AddressBar({
   vaultEnabled,
   gameModeActive,
   onNavigate,
+  onOpenInNewTab,
   onBack,
   onForward,
   onReload,
@@ -72,6 +75,7 @@ export function AddressBar({
   onOpenLibrary,
   onOpenModules,
   onOpenSettings,
+  onMenuOpenChange,
 }: AddressBarProps) {
   const isTablo = !activeTab || activeTab.url === TABLO_URL;
   const [addressValue, setAddressValue] = useState(isTablo ? '' : (activeTab?.url ?? ''));
@@ -92,6 +96,10 @@ export function AddressBar({
       inputRef.current.select();
     }
   }, [focusAddressSignal]);
+
+  useEffect(() => {
+    onMenuOpenChange?.(engineMenuOpen);
+  }, [engineMenuOpen, onMenuOpenChange]);
 
   useEffect(() => {
     if (!engineMenuOpen) {
@@ -254,7 +262,17 @@ export function AddressBar({
           }}
           onBlur={() => setIsFocused(false)}
           onChange={(e) => setAddressValue(e.target.value)}
-          placeholder={`Введите адрес или запрос для ${currentEngine.label}… (Ctrl+L)`}
+          onKeyDown={(e) => {
+            if ((e.altKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault();
+              const trimmed = addressValue.trim();
+              if (trimmed) {
+                onOpenInNewTab(trimmed);
+                inputRef.current?.blur();
+              }
+            }
+          }}
+          placeholder={`Введите адрес или запрос для ${currentEngine.label}… (Ctrl+L · Alt+Enter в новой вкладке)`}
           className="h-full min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:opacity-55"
           style={{ color: 'var(--oasis-text)' }}
         />

@@ -1,4 +1,4 @@
-import { app, ipcMain, shell } from 'electron';
+import { app, ipcMain, session, shell } from 'electron';
 import type { FocusModeModule } from '../modules/focus-mode/index.ts';
 import { OASIS_IPC } from '../shared/ipc-channels.ts';
 import type { Disposable, OasisModuleId } from '../shared/module-contract.ts';
@@ -55,11 +55,34 @@ export function registerCoreIpcHandlers(deps: CoreIpcDeps): void {
   router.registerHandle(OASIS_IPC.tabs.create, (url?: string, activate?: boolean) =>
     tabManager.createTab(typeof url === 'string' ? url : undefined, activate !== false),
   );
+  router.registerHandle(
+    OASIS_IPC.tabs.createAfter,
+    (afterId: string, url?: string, activate?: boolean) =>
+      tabManager.createTabAfter(
+        typeof afterId === 'string' ? afterId : '',
+        typeof url === 'string' ? url : undefined,
+        activate !== false,
+      ),
+  );
+  router.registerHandle(OASIS_IPC.tabs.duplicate, (id: string) =>
+    typeof id === 'string' ? tabManager.duplicateTab(id) : null,
+  );
+  router.registerHandle(OASIS_IPC.tabs.reopenClosed, () => tabManager.reopenClosedTab());
   router.registerHandle(OASIS_IPC.tabs.close, (id: string) => {
     if (typeof id === 'string') {
       tabManager.closeTab(id);
     }
   });
+  router.registerHandle(OASIS_IPC.tabs.closeOthers, (keepId: string) =>
+    typeof keepId === 'string' ? tabManager.closeOtherTabs(keepId) : 0,
+  );
+  router.registerHandle(OASIS_IPC.tabs.closeRight, (fromId: string) =>
+    typeof fromId === 'string' ? tabManager.closeTabsToRight(fromId) : 0,
+  );
+  router.registerHandle(OASIS_IPC.tabs.closeDuplicates, () => tabManager.closeDuplicateTabs());
+  router.registerHandle(OASIS_IPC.tabs.openMany, (urls: string[]) =>
+    Array.isArray(urls) ? tabManager.openManyTabs(urls) : [],
+  );
   router.registerHandle(OASIS_IPC.tabs.activate, (id: string) => {
     if (typeof id === 'string') {
       tabManager.activateTab(id);
@@ -70,6 +93,12 @@ export function registerCoreIpcHandlers(deps: CoreIpcDeps): void {
       tabManager.togglePinTab(id);
     }
   });
+  router.registerHandle(OASIS_IPC.tabs.mute, (id: string) =>
+    typeof id === 'string' ? tabManager.toggleMuteTab(id) : null,
+  );
+  router.registerHandle(OASIS_IPC.tabs.suspendOne, (id: string) =>
+    typeof id === 'string' ? tabManager.suspendTab(id) : false,
+  );
   router.registerHandle(OASIS_IPC.tabs.reorder, (fromId: string, toId: string) => {
     if (typeof fromId === 'string' && typeof toId === 'string') {
       tabManager.reorderTabs(fromId, toId);
@@ -143,6 +172,9 @@ export function registerCoreIpcHandlers(deps: CoreIpcDeps): void {
   router.registerHandle(OASIS_IPC.settings.set, (key: string, value: unknown) => {
     settingsStore.setSetting(key, value);
     const updated = settingsStore.getSettings();
+    if (key === 'showQuickRail') {
+      windowManager.setQuickRailOpen(updated.showQuickRail);
+    }
     windowManager.notifyUi(OASIS_IPC.settings.changed, updated);
     return updated;
   });
@@ -151,6 +183,9 @@ export function registerCoreIpcHandlers(deps: CoreIpcDeps): void {
     if (typeof patch?.focusDimLevel === 'number') {
       windowManager.setFocusDimLevelState(updated.focusDimLevel);
       void focusMode.applyDimLevel(updated.focusDimLevel);
+    }
+    if (typeof patch?.showQuickRail === 'boolean') {
+      windowManager.setQuickRailOpen(updated.showQuickRail);
     }
     windowManager.notifyUi(OASIS_IPC.settings.changed, updated);
     return updated;
@@ -197,5 +232,17 @@ export function registerCoreIpcHandlers(deps: CoreIpcDeps): void {
       return true;
     }
     return false;
+  });
+  router.registerHandle(OASIS_IPC.ui.clearCache, async () => {
+    await session.defaultSession.clearCache();
+    return true;
+  });
+  router.registerHandle(OASIS_IPC.ui.getResourceStats, () => tabManager.getResourceStats());
+  router.registerHandle(OASIS_IPC.ui.setQuickRail, (open: boolean) => {
+    const next = Boolean(open);
+    windowManager.setQuickRailOpen(next);
+    const updated = settingsStore.updateSettings({ showQuickRail: next });
+    windowManager.notifyUi(OASIS_IPC.settings.changed, updated);
+    return windowManager.getUiState();
   });
 }
