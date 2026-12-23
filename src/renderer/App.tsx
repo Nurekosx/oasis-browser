@@ -32,6 +32,7 @@ import { SidebarHost } from './components/SidebarHost';
 import { TabBar } from './components/TabBar';
 import { ThemeQuickPopover } from './components/ThemeQuickPopover';
 import { ZenTablo } from './components/ZenTablo';
+import { applyAppearance } from './utils/appearance';
 import { applyCustomAccentColor } from './utils/color';
 import { natureAudio } from './utils/nature-audio';
 import type { NatureSoundId } from './utils/nature-audio';
@@ -110,6 +111,11 @@ export function App() {
   useEffect(() => {
     applyCustomAccentColor(document.documentElement, settings.customAccentColor);
   }, [settings.customAccentColor]);
+
+  // Apply font family, base UI size and reduced-motion preference.
+  useEffect(() => {
+    applyAppearance(document.documentElement, settings.appearance);
+  }, [settings.appearance]);
 
   // Keep Main informed whenever any modal or popover/menu opens so native tab WebContentsView hides cleanly.
   useEffect(() => {

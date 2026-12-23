@@ -243,6 +243,78 @@ describe('Password Vault Crypto & Service', () => {
     }
   });
 
+  it('changeMasterPassword verifies current password, preserves entries and re-encrypts atomically', () => {
+    const dir = makeTempDir('oasis-vault-change-');
+    try {
+      const secrets = new SecretStore(dir, createFakeCipher('machine-change'));
+      const vaultPath = path.join(dir, 'vault.oasis.enc');
+      const service = new VaultService({ vaultFilePath: vaultPath, secrets });
+      service.setup('OldMaster#2026', { deviceBound: true });
+      service.saveEntry({
+        title: 'Банк',
+        origin: 'https://bank.ru',
+        username: 'client@bank.ru',
+        password: 'EntrySecret!1',
+      });
+      const before = readVaultContainer(vaultPath);
+      service.lock();
+
+      // Wrong current password is rejected and the file on disk stays byte-identical.
+      const beforeRaw = fs.readFileSync(vaultPath, 'utf8');
+      assert.throws(() => service.changeMasterPassword('WrongMaster#2026', 'NewMaster#2026'));
+      assert.equal(fs.readFileSync(vaultPath, 'utf8'), beforeRaw);
+
+      // Weak / identical new passwords are rejected.
+      assert.throws(() => service.changeMasterPassword('OldMaster#2026', 'short'));
+      assert.throws(() => service.changeMasterPassword('OldMaster#2026', 'OldMaster#2026'));
+
+      // Change works from the locked state and keeps the vault locked.
+      const lockedStatus = service.changeMasterPassword('OldMaster#2026', 'NewMaster#2026');
+      assert.equal(lockedStatus.unlocked, false);
+      assert.equal(lockedStatus.exists, true);
+
+      const after = readVaultContainer(vaultPath);
+      assert.notEqual(after.salt, before.salt);
+      assert.notEqual(after.ciphertext, before.ciphertext);
+      assert.equal(after.deviceBound, true);
+      assert.equal(after.version, 1);
+      assert.equal(
+        fs.readdirSync(dir).filter((name) => name.includes('.tmp')).length,
+        0,
+        'no temporary files should remain after atomic write',
+      );
+
+      // Old password no longer unlocks; new password restores the entry.
+      assert.throws(() => service.unlock('OldMaster#2026'));
+      service.unlock('NewMaster#2026');
+      const entries = service.listEntries();
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].title, 'Банк');
+      const full = service.getEntry(entries[0].id);
+      assert.equal(full?.password, 'EntrySecret!1');
+
+      // Change while unlocked keeps the session unlocked and allows further saves.
+      service.changeMasterPassword('NewMaster#2026', 'ThirdMaster#2026');
+      assert.equal(service.isUnlocked(), true);
+      service.saveEntry({
+        title: 'Почта',
+        origin: 'https://mail.ru',
+        username: 'user@mail.ru',
+        password: 'AnotherSecret!2',
+      });
+      assert.equal(service.listEntries().length, 2);
+      service.lock();
+      service.unlock('ThirdMaster#2026');
+      assert.equal(service.listEntries().length, 2);
+
+      const raw = fs.readFileSync(vaultPath, 'utf8');
+      assert.equal(raw.includes('EntrySecret!1'), false);
+      assert.equal(raw.includes('AnotherSecret!2'), false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('enforces exact origin matching (protocol + hostname + port)', () => {
     assert.equal(isExactOriginMatch('https://bank.ru/login', 'https://bank.ru'), true);
     assert.equal(isExactOriginMatch('https://bank.ru:443/account?tab=1', 'https://bank.ru'), true);

@@ -15,6 +15,23 @@ export type OasisThemeId =
 
 export type SearchEngineId = 'yandex' | 'google' | 'duckduckgo' | 'bing';
 
+export type FontFamilyId = 'system' | 'segoe' | 'georgia' | 'mono';
+
+export interface AppearanceSettings {
+  fontFamily: FontFamilyId;
+  /** Базовый размер шрифта и элементов интерфейса в px (14–20). */
+  fontSize: number;
+  reduceMotion: boolean;
+}
+
+export const FONT_FAMILY_IDS: FontFamilyId[] = ['system', 'segoe', 'georgia', 'mono'];
+
+export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
+  fontFamily: 'system',
+  fontSize: 16,
+  reduceMotion: false,
+};
+
 export interface TabState {
   id: string;
   title: string;
@@ -57,6 +74,7 @@ export interface OasisSettings {
   lanExclusions: string[];
   focusDimLevel: number;
   adblockWhitelist: string[];
+  appearance: AppearanceSettings;
 }
 
 export const DEFAULT_OASIS_SETTINGS: OasisSettings = {
@@ -85,4 +103,5 @@ export const DEFAULT_OASIS_SETTINGS: OasisSettings = {
   lanExclusions: ['Radmin VPN', 'Hamachi', 'ZeroTier'],
   focusDimLevel: 0,
   adblockWhitelist: [],
+  appearance: DEFAULT_APPEARANCE_SETTINGS,
 };

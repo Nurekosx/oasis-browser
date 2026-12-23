@@ -1,9 +1,49 @@
-import { PanelLeft, Plus, RotateCcw, Settings, ShieldCheck, SunDim, Trash2, X } from 'lucide-react';
-import { useState } from 'react';
+import {
+  Check,
+  Eye,
+  EyeOff,
+  KeyRound,
+  PanelLeft,
+  Plus,
+  RotateCcw,
+  Settings,
+  ShieldCheck,
+  SunDim,
+  Trash2,
+  Type,
+  X,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { ACCENT_COLOR_PRESETS, OASIS_THEMES, SEARCH_ENGINES } from '../../shared/constants.ts';
-import type { OasisSettings, OasisThemeId, SearchEngineId } from '../../shared/types.ts';
+import { OASIS_IPC } from '../../shared/ipc-channels.ts';
+import { DEFAULT_APPEARANCE_SETTINGS } from '../../shared/types.ts';
+import type {
+  AppearanceSettings,
+  FontFamilyId,
+  OasisSettings,
+  OasisThemeId,
+  SearchEngineId,
+} from '../../shared/types.ts';
+import { FONT_FAMILY_OPTIONS, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX } from '../utils/appearance';
 import { NATURE_SOUND_OPTIONS } from '../utils/nature-audio';
 import type { NatureSoundId } from '../utils/nature-audio';
+
+interface VaultStatusDto {
+  exists: boolean;
+  unlocked: boolean;
+  deviceBound: boolean;
+  entryCount: number;
+}
+
+function formatVaultError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const marker = 'Error invoking remote method';
+  if (raw.includes(marker)) {
+    const parts = raw.split(': ');
+    return parts.slice(2).join(': ') || raw;
+  }
+  return raw;
+}
 
 interface SettingsModalProps {
   settings: OasisSettings;
@@ -30,6 +70,103 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [newLan, setNewLan] = useState('');
   const [newWhitelist, setNewWhitelist] = useState('');
+
+  // Vault master-password change
+  const [vaultStatus, setVaultStatus] = useState<VaultStatusDto | null>(null);
+  const [vaultLoading, setVaultLoading] = useState(true);
+  const [currentMaster, setCurrentMaster] = useState('');
+  const [newMaster, setNewMaster] = useState('');
+  const [confirmNewMaster, setConfirmNewMaster] = useState('');
+  const [showMasterPasswords, setShowMasterPasswords] = useState(false);
+  const [masterBusy, setMasterBusy] = useState(false);
+  const [masterError, setMasterError] = useState<string | null>(null);
+  const [masterNotice, setMasterNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let disposed = false;
+    const loadVaultStatus = async (): Promise<void> => {
+      try {
+        const next = await window.oasis.invoke<VaultStatusDto>(OASIS_IPC.vault.getStatus);
+        if (!disposed && next) {
+          setVaultStatus(next);
+        }
+      } catch {
+        if (!disposed) {
+          setVaultStatus(null);
+        }
+      } finally {
+        if (!disposed) {
+          setVaultLoading(false);
+        }
+      }
+    };
+
+    void loadVaultStatus();
+    const offVault = window.oasis.on(OASIS_IPC.vault.getStatus, (payload) => {
+      const next = payload as VaultStatusDto | undefined;
+      if (next && typeof next === 'object') {
+        setVaultStatus(next);
+      }
+    });
+
+    return () => {
+      disposed = true;
+      offVault();
+    };
+  }, []);
+
+  const appearance: AppearanceSettings = settings.appearance ?? DEFAULT_APPEARANCE_SETTINGS;
+
+  const updateAppearance = (patch: Partial<AppearanceSettings>): void => {
+    onUpdateSettings({ appearance: { ...appearance, ...patch } });
+  };
+
+  const handleChangeMasterPassword = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    setMasterError(null);
+    setMasterNotice(null);
+
+    if (!vaultStatus?.exists) {
+      setMasterError('Сейф паролей ещё не создан');
+      return;
+    }
+    if (!currentMaster) {
+      setMasterError('Введите текущий мастер-пароль');
+      return;
+    }
+    if (newMaster.length < 8) {
+      setMasterError('Новый мастер-пароль должен быть не короче 8 символов');
+      return;
+    }
+    if (newMaster !== confirmNewMaster) {
+      setMasterError('Новые пароли не совпадают');
+      return;
+    }
+    if (newMaster === currentMaster) {
+      setMasterError('Новый мастер-пароль должен отличаться от текущего');
+      return;
+    }
+
+    setMasterBusy(true);
+    try {
+      const nextStatus = await window.oasis.invoke<VaultStatusDto>(
+        OASIS_IPC.vault.changeMasterPassword,
+        { currentPassword: currentMaster, newPassword: newMaster },
+      );
+      if (nextStatus) {
+        setVaultStatus(nextStatus);
+      }
+      setCurrentMaster('');
+      setNewMaster('');
+      setConfirmNewMaster('');
+      setShowMasterPasswords(false);
+      setMasterNotice('Мастер-пароль изменён: сейф перешифрован с новой солью');
+    } catch (err) {
+      setMasterError(formatVaultError(err));
+    } finally {
+      setMasterBusy(false);
+    }
+  };
 
   const addLanExclusion = (): void => {
     const trimmed = newLan.trim();
@@ -263,6 +400,124 @@ export function SettingsModal({
                 <span className="text-[11px]" style={{ color: 'var(--oasis-text-muted)' }}>
                   Перекрашивает акценты, активную полосу вкладки и свечение фона
                 </span>
+              </div>
+            </div>
+          </section>
+
+          {/* Fonts & appearance */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold" style={{ color: 'var(--oasis-text)' }}>
+                Шрифт и оформление
+              </h3>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ appearance: { ...DEFAULT_APPEARANCE_SETTINGS } })}
+                className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
+                style={{ color: 'var(--oasis-text-muted)' }}
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Сбросить</span>
+              </button>
+            </div>
+            <div
+              className="space-y-3.5 rounded-xl border p-3.5"
+              style={{
+                background: 'var(--oasis-surface)',
+                borderColor: 'var(--oasis-border)',
+              }}
+            >
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--oasis-text)' }}>
+                  <Type className="h-3.5 w-3.5" style={{ color: 'var(--oasis-accent)' }} />
+                  <span>Шрифт интерфейса</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {FONT_FAMILY_OPTIONS.map((option) => {
+                    const selected = appearance.fontFamily === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        title={option.hint}
+                        onClick={() => updateAppearance({ fontFamily: option.id as FontFamilyId })}
+                        className="flex h-8 cursor-pointer items-center gap-2 rounded-xl border px-3 text-xs transition-colors"
+                        style={{
+                          background: selected ? 'var(--oasis-accent-soft)' : 'var(--oasis-input)',
+                          borderColor: selected ? 'var(--oasis-accent)' : 'var(--oasis-border)',
+                          color: selected ? 'var(--oasis-accent)' : 'var(--oasis-text)',
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontFamily: {
+                              system: 'var(--font-sans)',
+                              segoe: '"Segoe UI", Tahoma, Arial, sans-serif',
+                              georgia: 'Georgia, "Times New Roman", serif',
+                              mono: '"Cascadia Mono", Consolas, monospace',
+                            }[option.id],
+                          }}
+                        >
+                          {option.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <span className="text-xs" style={{ color: 'var(--oasis-text)' }}>
+                  Размер шрифта и элементов
+                </span>
+                <input
+                  type="range"
+                  min={MIN_FONT_SIZE_PX}
+                  max={MAX_FONT_SIZE_PX}
+                  step={1}
+                  value={appearance.fontSize}
+                  onChange={(e) => updateAppearance({ fontSize: Number(e.target.value) })}
+                  className="ml-auto h-1.5 w-32 cursor-pointer accent-[var(--oasis-accent)]"
+                  aria-label="Размер шрифта и элементов интерфейса"
+                />
+                <span
+                  className="w-10 text-right text-xs tabular-nums"
+                  style={{ color: 'var(--oasis-text-muted)' }}
+                >
+                  {appearance.fontSize} px
+                </span>
+              </div>
+
+              <label
+                className="flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2"
+                style={{ borderColor: 'var(--oasis-border)', background: 'var(--oasis-input)' }}
+              >
+                <span className="text-xs" style={{ color: 'var(--oasis-text)' }}>
+                  Уменьшить анимации и переходы
+                </span>
+                <input
+                  type="checkbox"
+                  checked={appearance.reduceMotion}
+                  onChange={(e) => updateAppearance({ reduceMotion: e.target.checked })}
+                  className="h-4 w-4 cursor-pointer accent-[var(--oasis-accent)]"
+                />
+              </label>
+
+              <div
+                className="rounded-lg border px-3 py-2 text-[11px]"
+                style={{
+                  borderColor: 'var(--oasis-border)',
+                  background: 'var(--oasis-input)',
+                  color: 'var(--oasis-text-muted)',
+                  fontFamily: {
+                    system: 'var(--font-sans)',
+                    segoe: '"Segoe UI", Tahoma, Arial, sans-serif',
+                    georgia: 'Georgia, "Times New Roman", serif',
+                    mono: '"Cascadia Mono", Consolas, monospace',
+                  }[appearance.fontFamily],
+                }}
+              >
+                Пример текста: Съешь же ещё этих мягких французских булок — 0123456789
               </div>
             </div>
           </section>
@@ -515,6 +770,138 @@ export function SettingsModal({
                 <Plus className="h-3.5 w-3.5" />
                 <span>Добавить</span>
               </button>
+            </div>
+          </section>
+
+          {/* Vault master password */}
+          <section className="space-y-2.5">
+            <h3 className="text-xs font-semibold" style={{ color: 'var(--oasis-text)' }}>
+              Сейф паролей — смена мастер-пароля
+            </h3>
+            <div
+              className="space-y-3 rounded-xl border p-3.5"
+              style={{
+                background: 'var(--oasis-surface)',
+                borderColor: 'var(--oasis-border)',
+              }}
+            >
+              {vaultLoading ? (
+                <div className="text-[11px]" style={{ color: 'var(--oasis-text-muted)' }}>
+                  Проверяем состояние сейфа…
+                </div>
+              ) : !vaultStatus?.exists ? (
+                <div className="flex items-start gap-2 text-[11px] leading-relaxed" style={{ color: 'var(--oasis-text-muted)' }}>
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--oasis-accent)' }} />
+                  <span>
+                    Сейф ещё не создан. Создайте его в боковой панели «Сейф» — после этого мастер-пароль
+                    можно будет сменить здесь.
+                  </span>
+                </div>
+              ) : (
+                <form onSubmit={(e) => void handleChangeMasterPassword(e)} className="space-y-2.5" autoComplete="off">
+                  <div className="text-[11px] leading-relaxed" style={{ color: 'var(--oasis-text-muted)' }}>
+                    Записи ({vaultStatus.entryCount}) будут перешифрованы с новой случайной солью.
+                    Привязка к устройству {vaultStatus.deviceBound ? 'включена' : 'выключена'}.
+                    {!vaultStatus.unlocked && ' Сейф сейчас заблокирован: для смены пароля введите текущий мастер-пароль.'}
+                  </div>
+
+                  <div className="relative flex items-center">
+                    <input
+                      type={showMasterPasswords ? 'text' : 'password'}
+                      value={currentMaster}
+                      onChange={(e) => setCurrentMaster(e.target.value)}
+                      placeholder="Текущий мастер-пароль"
+                      autoComplete="current-password"
+                      className="h-8 w-full rounded-xl border px-2.5 pr-8 text-xs outline-none"
+                      style={{
+                        background: 'var(--oasis-input)',
+                        borderColor: 'var(--oasis-border)',
+                        color: 'var(--oasis-text)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowMasterPasswords((v) => !v)}
+                      title={showMasterPasswords ? 'Скрыть пароли' : 'Показать пароли'}
+                      className="absolute right-1.5 cursor-pointer p-1"
+                      style={{ color: 'var(--oasis-text-subtle)' }}
+                    >
+                      {showMasterPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type={showMasterPasswords ? 'text' : 'password'}
+                      value={newMaster}
+                      onChange={(e) => setNewMaster(e.target.value)}
+                      placeholder="Новый мастер-пароль (от 8 символов)"
+                      autoComplete="new-password"
+                      className="h-8 min-w-0 rounded-xl border px-2.5 text-xs outline-none"
+                      style={{
+                        background: 'var(--oasis-input)',
+                        borderColor: 'var(--oasis-border)',
+                        color: 'var(--oasis-text)',
+                      }}
+                    />
+                    <input
+                      type={showMasterPasswords ? 'text' : 'password'}
+                      value={confirmNewMaster}
+                      onChange={(e) => setConfirmNewMaster(e.target.value)}
+                      placeholder="Повторите новый пароль"
+                      autoComplete="new-password"
+                      className="h-8 min-w-0 rounded-xl border px-2.5 text-xs outline-none"
+                      style={{
+                        background: 'var(--oasis-input)',
+                        borderColor: 'var(--oasis-border)',
+                        color: 'var(--oasis-text)',
+                      }}
+                    />
+                  </div>
+
+                  {masterError && (
+                    <div
+                      className="rounded-xl border px-3 py-2 text-[11px] leading-relaxed"
+                      style={{
+                        background: 'var(--oasis-danger-soft)',
+                        borderColor: 'var(--oasis-danger)',
+                        color: 'var(--oasis-danger)',
+                      }}
+                    >
+                      {masterError}
+                    </div>
+                  )}
+
+                  {masterNotice && (
+                    <div
+                      className="flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px]"
+                      style={{
+                        background: 'var(--oasis-accent-soft)',
+                        borderColor: 'var(--oasis-border)',
+                        color: 'var(--oasis-accent)',
+                      }}
+                    >
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      <span>{masterNotice}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end">
+                    <button
+                      type="submit"
+                      disabled={masterBusy}
+                      className="flex h-8 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors disabled:opacity-60"
+                      style={{
+                        background: 'var(--oasis-accent)',
+                        color: 'var(--oasis-accent-text)',
+                      }}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>{masterBusy ? 'Перешифровка…' : 'Изменить мастер-пароль'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           </section>
 

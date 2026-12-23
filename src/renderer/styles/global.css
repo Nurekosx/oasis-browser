@@ -303,11 +303,19 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-  font-family: var(--font-sans);
+  font-family: var(--oasis-font-family, var(--font-sans));
   background: var(--oasis-bg);
   color: var(--oasis-text);
   user-select: none;
   -webkit-font-smoothing: antialiased;
+}
+
+[data-reduce-motion="true"] *,
+[data-reduce-motion="true"] *::before,
+[data-reduce-motion="true"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
 }
 
 input,

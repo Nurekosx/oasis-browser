@@ -7,8 +7,18 @@ import type {
   HistoryEntry,
 } from '../shared/host-contracts.ts';
 import type { OasisModuleId } from '../shared/module-contract.ts';
-import { DEFAULT_OASIS_SETTINGS } from '../shared/types.ts';
-import type { OasisSettings, OasisThemeId, TabloTile } from '../shared/types.ts';
+import {
+  DEFAULT_APPEARANCE_SETTINGS,
+  DEFAULT_OASIS_SETTINGS,
+  FONT_FAMILY_IDS,
+} from '../shared/types.ts';
+import type {
+  AppearanceSettings,
+  FontFamilyId,
+  OasisSettings,
+  OasisThemeId,
+  TabloTile,
+} from '../shared/types.ts';
 
 const MAX_HISTORY_ENTRIES = 500;
 const MAX_DOWNLOAD_ENTRIES = 200;
@@ -30,6 +40,7 @@ const CORE_SETTING_KEYS = new Set([
   'lanExclusions',
   'focusDimLevel',
   'adblockWhitelist',
+  'appearance',
 ]);
 
 const RESERVED_PERSISTED_KEYS = new Set([
@@ -51,7 +62,38 @@ function cloneDefaultSettings(): OasisSettings {
     lanExclusions: [...DEFAULT_OASIS_SETTINGS.lanExclusions],
     focusDimLevel: DEFAULT_OASIS_SETTINGS.focusDimLevel,
     adblockWhitelist: [...DEFAULT_OASIS_SETTINGS.adblockWhitelist],
+    appearance: { ...DEFAULT_OASIS_SETTINGS.appearance },
   };
+}
+
+const VALID_FONT_FAMILIES = new Set<string>(FONT_FAMILY_IDS);
+
+export function sanitizeAppearance(raw: unknown): AppearanceSettings {
+  const base: AppearanceSettings = { ...DEFAULT_APPEARANCE_SETTINGS };
+  if (!raw || typeof raw !== 'object') {
+    return base;
+  }
+  const value = raw as Partial<AppearanceSettings>;
+
+  if (typeof value.fontFamily === 'string' && VALID_FONT_FAMILIES.has(value.fontFamily)) {
+    base.fontFamily = value.fontFamily as FontFamilyId;
+  }
+
+  const rawSize =
+    typeof value.fontSize === 'number'
+      ? value.fontSize
+      : typeof value.fontSize === 'string'
+        ? Number(value.fontSize)
+        : Number.NaN;
+  if (Number.isFinite(rawSize)) {
+    base.fontSize = Math.max(14, Math.min(20, Math.round(rawSize)));
+  }
+
+  if (typeof value.reduceMotion === 'boolean') {
+    base.reduceMotion = value.reduceMotion;
+  }
+
+  return base;
 }
 
 function writeFileAtomic(filePath: string, content: string): void {
@@ -158,6 +200,8 @@ function sanitizeSettings(raw: Partial<OasisSettings>): OasisSettings {
       .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       .map((item) => item.trim().toLowerCase());
   }
+
+  base.appearance = sanitizeAppearance(raw.appearance);
 
   return base;
 }

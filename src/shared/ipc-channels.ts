@@ -120,6 +120,7 @@ export const OASIS_IPC = Object.freeze({
     delete: 'vault:delete' as const,
     generatePassword: 'vault:generate-password' as const,
     autofill: 'vault:autofill' as const,
+    changeMasterPassword: 'vault:change-master-password' as const,
   }),
   gameMode: Object.freeze({
     getStatus: 'game-mode:get-status' as const,

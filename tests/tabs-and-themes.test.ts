@@ -91,6 +91,68 @@ describe('Themes, custom accent color and quick rail settings', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+  it('validates and persists font/appearance settings with clamping and safe defaults', () => {
+    const dir = makeTempDir();
+    try {
+      const store = new SettingsStore(dir);
+      assert.deepEqual(store.getSettings().appearance, {
+        fontFamily: 'system',
+        fontSize: 16,
+        reduceMotion: false,
+      });
+
+      store.updateSettings({
+        appearance: { fontFamily: 'georgia', fontSize: 99, reduceMotion: true },
+      });
+      let reloaded = new SettingsStore(dir).getSettings();
+      assert.equal(reloaded.appearance.fontFamily, 'georgia');
+      assert.equal(reloaded.appearance.fontSize, 20);
+      assert.equal(reloaded.appearance.reduceMotion, true);
+
+      // Invalid values fall back / clamp safely.
+      store.updateSettings({
+        appearance: {
+          fontFamily: 'comic-sans' as never,
+          fontSize: 1,
+          reduceMotion: false,
+        },
+      });
+      reloaded = new SettingsStore(dir).getSettings();
+      assert.equal(reloaded.appearance.fontFamily, 'system');
+      assert.equal(reloaded.appearance.fontSize, 14);
+      assert.equal(reloaded.appearance.reduceMotion, false);
+
+      // Setting via CORE key path.
+      store.setSetting('appearance', { fontFamily: 'mono', fontSize: '18', reduceMotion: true });
+      assert.deepEqual(new SettingsStore(dir).getSetting('appearance', null), {
+        fontFamily: 'mono',
+        fontSize: 18,
+        reduceMotion: true,
+      });
+
+      // Old settings.json without appearance migrates to defaults without losing other settings.
+      const oldDir = makeTempDir();
+      try {
+        fs.writeFileSync(
+          path.join(oldDir, 'settings.json'),
+          JSON.stringify({ theme: 'night', showQuickRail: false }),
+          'utf8',
+        );
+        const oldSettings = new SettingsStore(oldDir).getSettings();
+        assert.equal(oldSettings.theme, 'night');
+        assert.equal(oldSettings.showQuickRail, false);
+        assert.deepEqual(oldSettings.appearance, {
+          fontFamily: 'system',
+          fontSize: 16,
+          reduceMotion: false,
+        });
+      } finally {
+        fs.rmSync(oldDir, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('findDuplicateTabIds', () => {

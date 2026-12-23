@@ -197,6 +197,85 @@ export class VaultService {
     return this.getStatus();
   }
 
+  changeMasterPassword(currentPassword: string, newPassword: string): VaultStatus {
+    if (!this.exists()) {
+      throw new Error('Сейф паролей ещё не создан');
+    }
+    if (typeof currentPassword !== 'string' || currentPassword.length === 0) {
+      throw new Error('Введите текущий мастер-пароль');
+    }
+    if (typeof newPassword !== 'string' || newPassword.length < MIN_MASTER_PASSWORD_LENGTH) {
+      throw new Error(
+        `Новый мастер-пароль должен содержать не менее ${MIN_MASTER_PASSWORD_LENGTH} символов`,
+      );
+    }
+    if (newPassword.length > 256) {
+      throw new Error('Новый мастер-пароль слишком длинный (максимум 256 символов)');
+    }
+    if (newPassword === currentPassword) {
+      throw new Error('Новый мастер-пароль должен отличаться от текущего');
+    }
+
+    // Смена пароля доступна и из заблокированного состояния: текущий пароль
+    // проверяется расшифровкой существующего контейнера (GCM-тег).
+    const wasUnlocked = this.isUnlocked();
+    const container = readVaultContainer(this.vaultFilePath);
+    const oldSalt = Buffer.from(container.salt, 'base64');
+    const deviceKey = container.deviceBound ? this.loadExistingDeviceKey() : null;
+    let oldKey: Buffer | null = null;
+    let newKey: Buffer | null = null;
+    let newSalt: Buffer | null = null;
+
+    try {
+      oldKey = deriveVaultKey(currentPassword, oldSalt, deviceKey);
+      const entries = decryptVaultContainer(container, oldKey);
+
+      newSalt = generateSalt();
+      newKey = deriveVaultKey(newPassword, newSalt, deviceKey);
+
+      const nextContainer = encryptVaultEntries(entries, newKey, newSalt, container.deviceBound);
+      const verifiedEntries = decryptVaultContainer(nextContainer, newKey);
+      if (verifiedEntries.length !== entries.length) {
+        throw new Error('Проверка нового контейнера сейфа не пройдена');
+      }
+
+      // Атомарная запись с fsync и rename: при сбое старый файл остаётся нетронутым.
+      writeVaultContainerAtomic(this.vaultFilePath, nextContainer);
+
+      // Только после успешной записи переключаем состояние в памяти на новый ключ.
+      if (this.keyBuffer) {
+        zeroBuffer(this.keyBuffer);
+        this.keyBuffer = null;
+      }
+      if (this.saltBuffer) {
+        zeroBuffer(this.saltBuffer);
+        this.saltBuffer = null;
+      }
+      this.deviceBound = container.deviceBound;
+      if (wasUnlocked) {
+        this.keyBuffer = newKey;
+        newKey = null;
+        this.saltBuffer = newSalt;
+        newSalt = null;
+        this.entries = verifiedEntries;
+        const now = Date.now();
+        this.lastUnlockedAt = now;
+        this.lastActivityAt = now;
+      } else {
+        this.entries = [];
+        this.lastUnlockedAt = null;
+        this.lastActivityAt = 0;
+      }
+    } finally {
+      zeroBuffer(deviceKey);
+      zeroBuffer(oldKey);
+      zeroBuffer(newKey);
+      zeroBuffer(newSalt);
+    }
+
+    return this.getStatus();
+  }
+
   lock(): void {
     if (this.keyBuffer) {
       zeroBuffer(this.keyBuffer);
@@ -625,6 +704,21 @@ export function createPasswordVaultModule(deps: PasswordVaultModuleDeps): IOasis
         }
         return service.autofillEntry(id, deps.tabs);
       });
+
+      ctx.registerIpcHandle(
+        OASIS_IPC.vault.changeMasterPassword,
+        (payload: { currentPassword?: string; newPassword?: string }) => {
+          if (!service) {
+            throw new Error('Модуль сейфа отключён');
+          }
+          const currentPassword =
+            typeof payload?.currentPassword === 'string' ? payload.currentPassword : '';
+          const newPassword = typeof payload?.newPassword === 'string' ? payload.newPassword : '';
+          const status = service.changeMasterPassword(currentPassword, newPassword);
+          pushStatus();
+          return { ...status, activeTabOrigin: normalizeOrigin(getActiveUrl() ?? '') };
+        },
+      );
 
       ctx.registerTimer(() => {
         if (service?.checkAutoLock()) {
