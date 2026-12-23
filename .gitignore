@@ -4,6 +4,7 @@ out/
 release/
 .env
 .env.*
+!.env.example
 *.oasis.enc
 *.log
 .DS_Store
