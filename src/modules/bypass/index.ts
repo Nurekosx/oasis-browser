@@ -12,9 +12,12 @@ import {
   DEFAULT_BYPASS_DOMAINS,
   generatePacScript,
   normalizeDomainPattern,
-  parseProxyUrlToPacDirective,
   toPacDataUrl,
 } from './pac-generator.ts';
+import { resolveBypassRouting } from './routing.ts';
+import type { BypassConfig, BypassMode } from './routing.ts';
+
+export type { BypassConfig, BypassMode } from './routing.ts';
 import {
   DEFAULT_LAN_EXCLUSIONS,
   VPN_POLL_INTERVAL_MS,
@@ -26,21 +29,12 @@ import type { ClassifiedVpnResult, VpnProbeSnapshot } from './vpn-detector.ts';
 const BYPASS_CONFIG_SETTING_KEY = 'bypass.config';
 const LAN_EXCLUSIONS_SETTING_KEY = 'lanExclusions';
 
-export type BypassMode = 'auto' | 'pac' | 'direct';
-
-export interface BypassConfig {
-  mode: BypassMode;
-  proxyUrl: string;
-  targetDomains: string[];
-  dohUrl: string;
-  dpiBinaryPath: string;
-  dpiArgs: string[];
-}
-
 export interface BypassFullStatus extends VpnStatusState {
   statusMessage: string;
   mode: BypassMode;
   effectiveRouting: 'pac' | 'system' | 'direct';
+  effectiveProxy: string | null;
+  proxyConfigured: boolean;
   proxyUrl: string;
   targetDomains: string[];
   lanExclusions: string[];
@@ -178,16 +172,21 @@ export function createBypassModule(deps: BypassDeps): IOasisModule {
 
   const buildFullStatus = (): BypassFullStatus => {
     const dpiStatus = dpiHelper.getStatus();
+    const routing = resolveBypassRouting(config, { vpnActive: lastVpn.vpnActive });
     const bypassPaused = lastVpn.vpnActive || config.mode === 'direct';
     const statusMessage = lastVpn.vpnActive
       ? lastVpn.statusMessage
       : config.mode === 'direct'
         ? 'Прямое подключение (обход выключен)'
-        : lastVpn.ignoredLanAdapters.length > 0
-          ? `Обход работает (LAN исключён: ${lastVpn.ignoredLanAdapters.join(', ')})`
+        : !routing.proxyConfigured
+          ? 'Прокси не настроен: укажите ciadpi/byedpi или адрес прокси — обход выключен, сайты идут напрямую'
           : effectiveRouting === 'pac'
-            ? 'Обход работает'
-            : 'Системный маршрут (укажите прокси для PAC)';
+            ? lastVpn.ignoredLanAdapters.length > 0
+              ? `Обход работает (LAN исключён: ${lastVpn.ignoredLanAdapters.join(', ')})`
+              : 'Обход работает'
+            : dpiStatus.lastError
+              ? `DPI-хелпер не запущен: ${dpiStatus.lastError}`
+              : 'Системный маршрут (укажите прокси для PAC)';
 
     return {
       vpnActive: lastVpn.vpnActive,
@@ -199,6 +198,8 @@ export function createBypassModule(deps: BypassDeps): IOasisModule {
       statusMessage,
       mode: config.mode,
       effectiveRouting,
+      effectiveProxy: routing.proxyUrl,
+      proxyConfigured: routing.proxyConfigured,
       proxyUrl: config.proxyUrl,
       targetDomains: [...config.targetDomains],
       lanExclusions: [...lanExclusions],
@@ -223,6 +224,8 @@ export function createBypassModule(deps: BypassDeps): IOasisModule {
       bypassPaused: status.bypassPaused,
       mode: status.mode,
       effectiveRouting: status.effectiveRouting,
+      effectiveProxy: status.effectiveProxy,
+      proxyConfigured: status.proxyConfigured,
       proxyUrl: status.proxyUrl,
       targetDomains: status.targetDomains,
       lanExclusions: status.lanExclusions,
@@ -268,43 +271,54 @@ export function createBypassModule(deps: BypassDeps): IOasisModule {
       return;
     }
 
-    // Auto-pause whenever an internet VPN is active or user chose direct mode.
-    if (lastVpn.vpnActive || config.mode === 'direct') {
+    const routing = resolveBypassRouting(config, { vpnActive: lastVpn.vpnActive });
+
+    if (routing.pause) {
+      // Stop the helper and fall back to the system route. Clear the applied PAC key so the
+      // routing is re-applied once the VPN disconnects; otherwise the session would stay on
+      // DIRECT while the status claimed the bypass was active.
       await dpiHelper.stop();
       await setSystemProxy();
-      effectiveRouting = config.mode === 'direct' ? 'direct' : 'system';
-      return;
-    }
-
-    if (config.dpiBinaryPath) {
-      if (restartDpi) {
-        await dpiHelper.stop();
-      }
-      dpiHelper.start({
-        binaryPath: config.dpiBinaryPath,
-        args: config.dpiArgs,
-      });
-    } else {
-      await dpiHelper.stop();
-    }
-
-    const validDirective = parseProxyUrlToPacDirective(config.proxyUrl);
-    if (!validDirective) {
-      await setSystemProxy();
+      lastAppliedProxyKey = '';
       effectiveRouting = 'system';
       return;
     }
 
-    const pacScript = generatePacScript(config.proxyUrl, config.targetDomains);
-    const pacDataUrl = toPacDataUrl(pacScript);
-    const proxyKey = `pac:${pacDataUrl}`;
-    const session = getProxySession(deps.tabs);
-
-    if (session && proxyKey !== lastAppliedProxyKey) {
-      await session.setProxy({ mode: 'pac_script', pacScript: pacDataUrl });
-      lastAppliedProxyKey = proxyKey;
+    if (routing.startDpi) {
+      if (restartDpi) {
+        await dpiHelper.stop();
+      }
+      const started = dpiHelper.start({
+        binaryPath: config.dpiBinaryPath,
+        args: config.dpiArgs,
+      });
+      if (!started) {
+        // Binary missing or refused to start: do not install a PAC that points at a dead port.
+        await setSystemProxy();
+        lastAppliedProxyKey = '';
+        effectiveRouting = 'system';
+        return;
+      }
+    } else {
+      await dpiHelper.stop();
     }
-    effectiveRouting = 'pac';
+
+    if (routing.proxyUrl) {
+      const pacDataUrl = toPacDataUrl(generatePacScript(routing.proxyUrl, config.targetDomains));
+      const proxyKey = `pac:${pacDataUrl}`;
+      const session = getProxySession(deps.tabs);
+
+      if (session && proxyKey !== lastAppliedProxyKey) {
+        await session.setProxy({ mode: 'pac_script', pacScript: pacDataUrl });
+        lastAppliedProxyKey = proxyKey;
+      }
+      effectiveRouting = 'pac';
+      return;
+    }
+
+    await setSystemProxy();
+    lastAppliedProxyKey = '';
+    effectiveRouting = 'system';
   };
 
   const runPoll = async (forceEmit = false): Promise<BypassFullStatus> => {

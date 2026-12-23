@@ -24,6 +24,8 @@ interface BypassStatusDto extends VpnStatusState {
   statusMessage: string;
   mode: BypassMode;
   effectiveRouting: 'pac' | 'system' | 'direct';
+  effectiveProxy: string | null;
+  proxyConfigured: boolean;
   proxyUrl: string;
   targetDomains: string[];
   lanExclusions: string[];
@@ -328,26 +330,33 @@ export function NetworkRuPanel() {
         color: 'var(--oasis-warn)',
         icon: PauseCircle,
       }
-    : ignoredLan.length > 0
+    : bypassStatus?.mode === 'direct'
       ? {
-          text: `${ignoredLan.join(', ')} исключён как LAN`,
-          bg: 'var(--oasis-accent-soft)',
-          color: 'var(--oasis-accent)',
-          icon: ShieldCheck,
+          text: 'Прямой режим (без PAC)',
+          bg: 'var(--oasis-surface-hover)',
+          color: 'var(--oasis-text-muted)',
+          icon: Globe,
         }
-      : bypassStatus?.mode === 'direct'
+      : !bypassStatus?.proxyConfigured
         ? {
-            text: 'Прямой режим (без PAC)',
-            bg: 'var(--oasis-surface-hover)',
-            color: 'var(--oasis-text-muted)',
-            icon: Globe,
+            text: 'Прокси не настроен',
+            bg: 'var(--oasis-warn-soft)',
+            color: 'var(--oasis-warn)',
+            icon: AlertTriangle,
           }
-        : {
-            text: 'Обход работает',
-            bg: 'var(--oasis-accent-soft)',
-            color: 'var(--oasis-accent)',
-            icon: CheckCircle2,
-          };
+        : ignoredLan.length > 0
+          ? {
+              text: `${ignoredLan.join(', ')} исключён как LAN`,
+              bg: 'var(--oasis-accent-soft)',
+              color: 'var(--oasis-accent)',
+              icon: ShieldCheck,
+            }
+          : {
+              text: 'Обход работает',
+              bg: 'var(--oasis-accent-soft)',
+              color: 'var(--oasis-accent)',
+              icon: CheckCircle2,
+            };
 
   const BadgeIcon = statusBadge.icon;
 
@@ -589,6 +598,12 @@ export function NetworkRuPanel() {
             }}
           />
         </label>
+
+        <p className="text-[10px] leading-relaxed" style={{ color: 'var(--oasis-text-subtle)' }}>
+          {bypassStatus?.proxyConfigured
+            ? 'Обход настроен. 127.0.0.1:1080 — порт локального DPI-хелпера; можно указать и внешний SOCKS5/HTTP-прокси.'
+            : 'Обход выключен: укажите путь к ciadpi/byedpi (он откроет 127.0.0.1:1080) или внешний прокси. Без этого сайты открываются напрямую.'}
+        </p>
 
         <label className="block space-y-1">
           <span className="text-[10px]" style={{ color: 'var(--oasis-text-subtle)' }}>

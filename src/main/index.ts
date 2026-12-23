@@ -55,9 +55,18 @@ app.setName('OasisBrowser');
 let hasInstanceLock = true;
 if (!isSmokeTest) {
   hasInstanceLock = app.requestSingleInstanceLock();
-  if (!hasInstanceLock) {
-    app.quit();
+}
+
+async function acquireInstanceLockWithRetry(attempts: number, delayMs: number): Promise<boolean> {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (app.requestSingleInstanceLock()) {
+      return true;
+    }
+    if (attempt < attempts - 1) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
   }
+  return false;
 }
 
 let shuttingDown = false;
@@ -316,6 +325,13 @@ async function bootstrap(): Promise<void> {
     void performGracefulShutdown();
   });
 
+  // Safety net: never leave a windowless process holding the single-instance lock.
+  winManager.baseWindow.on('closed', () => {
+    if (!shuttingDown) {
+      app.exit(0);
+    }
+  });
+
   // Activate enabled registered modules (isolated per module so one error cannot prevent boot).
   const enabledFlags = settingsStore.getSettings().enabledModules;
   for (const mod of allModules) {
@@ -404,6 +420,11 @@ function performGracefulShutdown(): Promise<void> {
 
 app.on('second-instance', () => {
   if (windowManager && !windowManager.baseWindow.isDestroyed()) {
+    // A second launch must never do nothing: if the existing window is hidden/minimized,
+    // bring it back instead of leaving the user with a silent no-op.
+    if (!windowManager.baseWindow.isVisible()) {
+      windowManager.baseWindow.show();
+    }
     if (windowManager.baseWindow.isMinimized()) {
       windowManager.baseWindow.restore();
     }
@@ -423,8 +444,13 @@ app.on('before-quit', (event) => {
   void performGracefulShutdown();
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!hasInstanceLock) {
+    // Rapid restart: the previous instance may still be shutting down and releasing the lock.
+    hasInstanceLock = await acquireInstanceLockWithRetry(10, 150);
+  }
+  if (!hasInstanceLock) {
+    app.quit();
     return;
   }
   void bootstrap().catch((err) => {
