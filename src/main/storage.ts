@@ -17,7 +17,26 @@ interface PersistedData extends OasisSettings {
   bookmarks: BookmarkItem[];
   history: HistoryEntry[];
   downloads: DownloadItemState[];
+  moduleSettings: Record<string, unknown>;
 }
+
+const CORE_SETTING_KEYS = new Set([
+  'theme',
+  'searchEngine',
+  'tabloTiles',
+  'enabledModules',
+  'lanExclusions',
+  'focusDimLevel',
+  'adblockWhitelist',
+]);
+
+const RESERVED_PERSISTED_KEYS = new Set([
+  ...CORE_SETTING_KEYS,
+  'bookmarks',
+  'history',
+  'downloads',
+  'moduleSettings',
+]);
 
 function cloneDefaultSettings(): OasisSettings {
   return {
@@ -133,6 +152,7 @@ export class SettingsStore {
       bookmarks: [],
       history: [],
       downloads: [],
+      moduleSettings: {},
     };
 
     if (!fs.existsSync(this.filePath)) {
@@ -141,8 +161,18 @@ export class SettingsStore {
 
     try {
       const rawText = fs.readFileSync(this.filePath, 'utf8');
-      const parsed = JSON.parse(rawText) as Partial<PersistedData>;
-      const settings = sanitizeSettings(parsed);
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const settings = sanitizeSettings(parsed as Partial<OasisSettings>);
+
+      const moduleSettings: Record<string, unknown> = {};
+      if (parsed.moduleSettings && typeof parsed.moduleSettings === 'object' && !Array.isArray(parsed.moduleSettings)) {
+        Object.assign(moduleSettings, parsed.moduleSettings as Record<string, unknown>);
+      }
+      for (const [key, value] of Object.entries(parsed)) {
+        if (!RESERVED_PERSISTED_KEYS.has(key) && value !== undefined) {
+          moduleSettings[key] = value;
+        }
+      }
 
       const bookmarks = Array.isArray(parsed.bookmarks)
         ? parsed.bookmarks.filter(
@@ -180,7 +210,7 @@ export class SettingsStore {
             .slice(0, MAX_DOWNLOAD_ENTRIES)
         : [];
 
-      return { ...settings, bookmarks, history, downloads };
+      return { ...settings, bookmarks, history, downloads, moduleSettings };
     } catch {
       return empty;
     }
@@ -193,6 +223,7 @@ export class SettingsStore {
       bookmarks: this.data.bookmarks,
       history: this.data.history.slice(0, MAX_HISTORY_ENTRIES),
       downloads: this.data.downloads.slice(0, MAX_DOWNLOAD_ENTRIES),
+      moduleSettings: this.data.moduleSettings,
     };
     writeFileAtomic(this.filePath, JSON.stringify(payload, null, 2));
   }
@@ -202,22 +233,40 @@ export class SettingsStore {
   }
 
   getSetting<T>(key: string, fallback: T): T {
-    const settings = this.getSettings() as unknown as Record<string, unknown>;
-    if (Object.prototype.hasOwnProperty.call(settings, key) && settings[key] !== undefined) {
-      return settings[key] as T;
+    if (CORE_SETTING_KEYS.has(key)) {
+      const settings = this.getSettings() as unknown as Record<string, unknown>;
+      if (Object.prototype.hasOwnProperty.call(settings, key) && settings[key] !== undefined) {
+        return settings[key] as T;
+      }
+      return fallback;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(this.data.moduleSettings, key) &&
+      this.data.moduleSettings[key] !== undefined
+    ) {
+      return this.data.moduleSettings[key] as T;
     }
     return fallback;
   }
 
   setSetting<T>(key: string, value: T): void {
-    const current = this.getSettings() as unknown as Record<string, unknown>;
-    current[key] = value;
-    const next = sanitizeSettings(current as Partial<OasisSettings>);
-    this.data = {
-      ...next,
-      bookmarks: this.data.bookmarks,
-      history: this.data.history,
-      downloads: this.data.downloads,
+    if (CORE_SETTING_KEYS.has(key)) {
+      const current = this.getSettings() as unknown as Record<string, unknown>;
+      current[key] = value;
+      const next = sanitizeSettings(current as Partial<OasisSettings>);
+      this.data = {
+        ...next,
+        bookmarks: this.data.bookmarks,
+        history: this.data.history,
+        downloads: this.data.downloads,
+        moduleSettings: this.data.moduleSettings,
+      };
+      this.persist();
+      return;
+    }
+    this.data.moduleSettings = {
+      ...this.data.moduleSettings,
+      [key]: value,
     };
     this.persist();
   }
@@ -237,6 +286,7 @@ export class SettingsStore {
       bookmarks: this.data.bookmarks,
       history: this.data.history,
       downloads: this.data.downloads,
+      moduleSettings: this.data.moduleSettings,
     };
     this.persist();
     return this.getSettings();

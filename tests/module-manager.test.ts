@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { ModuleManager } from '../src/main/module-manager.ts';
 import type { ModuleHostBridge } from '../src/main/module-manager.ts';
+import { SettingsStore } from '../src/main/storage.ts';
 import { OASIS_IPC } from '../src/shared/ipc-channels.ts';
 import type {
   Disposable,
@@ -243,5 +247,31 @@ describe('ModuleManager', () => {
     events.length = 0;
     await manager.resumeAfterGameMode();
     assert.deepEqual(events, []);
+  });
+
+  it('persists moduleSettings across SettingsStore reloads without stripping unknown keys', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oasis-storage-'));
+    try {
+      const first = new SettingsStore(tmpDir);
+      const aiCfg = {
+        providerId: 'tooken-club',
+        model: 'gpt-4o-mini',
+        apiMode: 'chat',
+      };
+      first.setSetting('aiAgentsConfig', aiCfg);
+      first.setSetting('theme', 'forest');
+
+      const reloaded = new SettingsStore(tmpDir);
+      assert.equal(reloaded.getSetting('theme', 'sage'), 'forest');
+      assert.deepEqual(reloaded.getSetting('aiAgentsConfig', null), aiCfg);
+
+      // Core updateSettings preserves moduleSettings.
+      reloaded.updateSettings({ focusDimLevel: 0.25 });
+      const afterCoreUpdate = new SettingsStore(tmpDir);
+      assert.equal(afterCoreUpdate.getSetting('focusDimLevel', 0), 0.25);
+      assert.deepEqual(afterCoreUpdate.getSetting('aiAgentsConfig', null), aiCfg);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
