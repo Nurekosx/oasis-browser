@@ -396,6 +396,88 @@ export class SettingsStore {
     return { added, bookmarks: this.getBookmarks() };
   }
 
+  importBookmarks(items: Array<{ url?: unknown; title?: unknown }>): { added: number; skipped: number } {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { added: 0, skipped: 0 };
+    }
+    const existing = new Set(this.data.bookmarks.map((b) => b.url));
+    let added = 0;
+    let skipped = 0;
+    const now = Date.now();
+    for (const raw of items) {
+      const url = raw && typeof raw.url === 'string' ? raw.url.trim() : '';
+      if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+        skipped += 1;
+        continue;
+      }
+      if (existing.has(url)) {
+        skipped += 1;
+        continue;
+      }
+      const titleRaw = raw && typeof raw.title === 'string' ? raw.title.trim() : '';
+      existing.add(url);
+      this.data.bookmarks.push({
+        id: crypto.randomUUID(),
+        title: (titleRaw || url).slice(0, 300),
+        url,
+        createdAt: now,
+      });
+      added += 1;
+    }
+    if (added > 0) {
+      this.persist();
+    }
+    return { added, skipped };
+  }
+
+  importHistory(items: Array<{ url?: unknown; title?: unknown; visitedAt?: unknown }>): {
+    added: number;
+    skipped: number;
+  } {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { added: 0, skipped: 0 };
+    }
+    const existingUrls = new Set(this.data.history.map((h) => h.url));
+    let skipped = 0;
+    const candidates: HistoryEntry[] = [];
+    for (const raw of items) {
+      const url = raw && typeof raw.url === 'string' ? raw.url.trim() : '';
+      if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+        skipped += 1;
+        continue;
+      }
+      if (existingUrls.has(url)) {
+        skipped += 1;
+        continue;
+      }
+      existingUrls.add(url);
+      const titleRaw = raw && typeof raw.title === 'string' ? raw.title.trim() : '';
+      const visited =
+        raw && typeof raw.visitedAt === 'number' && Number.isFinite(raw.visitedAt)
+          ? raw.visitedAt
+          : Date.now();
+      candidates.push({
+        id: crypto.randomUUID(),
+        url,
+        title: (titleRaw || url).slice(0, 300),
+        visitedAt: visited,
+      });
+    }
+    if (candidates.length === 0) {
+      return { added: 0, skipped };
+    }
+    candidates.sort((a, b) => b.visitedAt - a.visitedAt);
+    const merged = [...candidates, ...this.data.history]
+      .sort((a, b) => b.visitedAt - a.visitedAt)
+      .slice(0, MAX_HISTORY_ENTRIES);
+    const keptIds = new Set(merged.map((h) => h.id));
+    const added = candidates.filter((c) => keptIds.has(c.id)).length;
+    skipped += candidates.length - added;
+    this.data.history = merged;
+    this.persist();
+    return { added, skipped };
+  }
+
   getHistory(): HistoryEntry[] {
     return this.data.history.map((entry) => ({ ...entry }));
   }

@@ -41,7 +41,7 @@ const ALL_MODULE_CATALOG: Array<{
   {
     id: 'password-vault',
     title: 'Сейф паролей Оазиса',
-    description: 'AES-256-GCM (scrypt), ручная подстановка по точному origin и автоблокировка.',
+    description: 'AES-256-GCM (scrypt), ручная подстановка по точному origin, затирание ключей при блокировке.',
   },
   {
     id: 'game-mode',

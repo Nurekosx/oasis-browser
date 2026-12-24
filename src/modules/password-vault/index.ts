@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SecretStore } from '../../main/secret-store.ts';
-import type { ITabController, IWindowController } from '../../shared/host-contracts.ts';
+import type { ITabController } from '../../shared/host-contracts.ts';
 import { OASIS_IPC } from '../../shared/ipc-channels.ts';
 import type {
   IOasisModule,
@@ -26,8 +26,6 @@ import {
 } from './vault-crypto.ts';
 import type { PasswordGeneratorOptions, VaultEntry } from './vault-crypto.ts';
 
-export const DEFAULT_AUTO_LOCK_MINUTES = 5;
-const AUTO_LOCK_CHECK_INTERVAL_MS = 15_000;
 const MIN_MASTER_PASSWORD_LENGTH = 8;
 const CLEAR_HINTS_CHANNEL = 'vault:clear-hints';
 
@@ -50,12 +48,25 @@ export interface VaultSaveEntryInput {
   notes?: string;
 }
 
+export interface VaultImportEntryInput {
+  origin: string;
+  username: string;
+  password: string;
+  title?: string;
+  notes?: string;
+}
+
+export interface VaultImportResult {
+  imported: number;
+  skippedDuplicate: number;
+  skippedInvalid: number;
+}
+
 export interface VaultStatus {
   exists: boolean;
   unlocked: boolean;
   deviceBound: boolean;
   entryCount: number;
-  autoLockMinutes: number;
   lastUnlockedAt: number | null;
   vaultPath: string;
   activeTabOrigin: string | null;
@@ -64,13 +75,13 @@ export interface VaultStatus {
 export interface VaultServiceOptions {
   vaultFilePath: string;
   secrets?: SecretStore;
-  autoLockMinutes?: number;
 }
 
 export interface PasswordVaultModuleDeps {
   tabs: ITabController;
-  window: IWindowController;
   secrets?: SecretStore;
+  /** Отдаёт созданный VaultService основному процессу (для импорта без передачи паролей через IPC). */
+  onService?: (service: VaultService | null) => void;
 }
 
 export class VaultService {
@@ -80,15 +91,11 @@ export class VaultService {
   private saltBuffer: Buffer | null = null;
   private deviceBound = false;
   private entries: VaultEntry[] = [];
-  private autoLockMs: number;
-  private lastActivityAt = 0;
   private lastUnlockedAt: number | null = null;
 
   constructor(options: VaultServiceOptions) {
     this.vaultFilePath = options.vaultFilePath;
     this.secrets = options.secrets;
-    const minutes = options.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
-    this.autoLockMs = Math.max(1, minutes) * 60_000;
   }
 
   get filePath(): string {
@@ -119,7 +126,6 @@ export class VaultService {
       unlocked: this.isUnlocked(),
       deviceBound,
       entryCount: this.isUnlocked() ? this.entries.length : 0,
-      autoLockMinutes: Math.round(this.autoLockMs / 60_000),
       lastUnlockedAt: this.lastUnlockedAt,
       vaultPath: this.vaultFilePath,
       activeTabOrigin: activeTabUrl ? normalizeOrigin(activeTabUrl) : null,
@@ -154,7 +160,6 @@ export class VaultService {
       this.entries = [];
       const now = Date.now();
       this.lastUnlockedAt = now;
-      this.lastActivityAt = now;
     } finally {
       zeroBuffer(deviceKey);
       zeroBuffer(derivedKey);
@@ -188,7 +193,6 @@ export class VaultService {
       this.entries = decodedEntries;
       const now = Date.now();
       this.lastUnlockedAt = now;
-      this.lastActivityAt = now;
     } finally {
       zeroBuffer(deviceKey);
       zeroBuffer(candidateKey);
@@ -260,11 +264,9 @@ export class VaultService {
         this.entries = verifiedEntries;
         const now = Date.now();
         this.lastUnlockedAt = now;
-        this.lastActivityAt = now;
       } else {
         this.entries = [];
         this.lastUnlockedAt = null;
-        this.lastActivityAt = 0;
       }
     } finally {
       zeroBuffer(deviceKey);
@@ -292,24 +294,10 @@ export class VaultService {
     }
     this.entries = [];
     this.lastUnlockedAt = null;
-    this.lastActivityAt = 0;
-  }
-
-  checkAutoLock(now: number = Date.now()): boolean {
-    if (!this.isUnlocked()) {
-      return false;
-    }
-    if (now - this.lastActivityAt >= this.autoLockMs) {
-      this.lock();
-      return true;
-    }
-    return false;
   }
 
   listEntries(query?: string): VaultEntrySummary[] {
     this.assertUnlocked();
-    this.touch();
-
     const normalizedQuery = typeof query === 'string' ? query.trim().toLowerCase() : '';
     const filtered = normalizedQuery
       ? this.entries.filter(
@@ -335,16 +323,12 @@ export class VaultService {
 
   getEntry(id: string): VaultEntry | null {
     this.assertUnlocked();
-    this.touch();
-
     const found = this.entries.find((entry) => entry.id === id);
     return found ? { ...found } : null;
   }
 
   saveEntry(input: VaultSaveEntryInput): VaultEntrySummary {
     this.assertUnlocked();
-    this.touch();
-
     const origin = normalizeOrigin(input.origin);
     if (!origin) {
       throw new Error('Укажите корректный origin (http:// или https://)');
@@ -412,10 +396,72 @@ export class VaultService {
     };
   }
 
+  importEntries(inputs: VaultImportEntryInput[]): VaultImportResult {
+    this.assertUnlocked();
+    const result: VaultImportResult = { imported: 0, skippedDuplicate: 0, skippedInvalid: 0 };
+    if (!Array.isArray(inputs) || inputs.length === 0) {
+      return result;
+    }
+
+    const existingKeys = new Set(
+      this.entries.map(
+        (entry) => `${normalizeOrigin(entry.origin) ?? entry.origin}|${entry.username.trim().toLowerCase()}`,
+      ),
+    );
+    const now = Date.now();
+
+    for (const input of inputs) {
+      if (!input || typeof input !== 'object') {
+        result.skippedInvalid += 1;
+        continue;
+      }
+      const origin = normalizeOrigin(typeof input.origin === 'string' ? input.origin : '');
+      const username = typeof input.username === 'string' ? input.username.trim() : '';
+      const password = typeof input.password === 'string' ? input.password : '';
+      if (!origin || !username || !password) {
+        result.skippedInvalid += 1;
+        continue;
+      }
+      const key = `${origin}|${username.toLowerCase()}`;
+      if (existingKeys.has(key)) {
+        result.skippedDuplicate += 1;
+        continue;
+      }
+      existingKeys.add(key);
+
+      const titleRaw = typeof input.title === 'string' ? input.title.trim() : '';
+      let fallbackTitle = origin;
+      try {
+        fallbackTitle = new URL(origin).hostname || origin;
+      } catch {
+        fallbackTitle = origin;
+      }
+      const notes =
+        typeof input.notes === 'string' && input.notes.trim().length > 0
+          ? input.notes.trim()
+          : undefined;
+
+      this.entries.push({
+        id: crypto.randomUUID(),
+        title: titleRaw || fallbackTitle,
+        origin,
+        username,
+        password,
+        ...(notes ? { notes } : {}),
+        createdAt: now,
+        updatedAt: now,
+      });
+      result.imported += 1;
+    }
+
+    if (result.imported > 0) {
+      this.persistCurrentEntries();
+    }
+    return result;
+  }
+
   deleteEntry(id: string): boolean {
     this.assertUnlocked();
-    this.touch();
-
     const idx = this.entries.findIndex((entry) => entry.id === id);
     if (idx === -1) {
       return false;
@@ -431,8 +477,6 @@ export class VaultService {
 
   async autofillEntry(id: string, tabs: ITabController): Promise<{ filled: boolean; origin: string }> {
     this.assertUnlocked();
-    this.touch();
-
     const entry = this.entries.find((item) => item.id === id);
     if (!entry) {
       throw new Error('Запись сейфа не найдена');
@@ -463,10 +507,6 @@ export class VaultService {
     if (!this.isUnlocked()) {
       throw new Error('Сейф паролей заблокирован');
     }
-  }
-
-  private touch(): void {
-    this.lastActivityAt = Date.now();
   }
 
   private persistCurrentEntries(): void {
@@ -598,21 +638,17 @@ export function createPasswordVaultModule(deps: PasswordVaultModuleDeps): IOasis
     id: 'password-vault',
     title: 'Сейф паролей Оазиса',
     description:
-      'Изолированный контейнер vault.oasis.enc (scrypt + AES-256-GCM) с автоблокировкой, затиранием ключей и ручной подстановкой по точному origin.',
+      'Изолированный контейнер vault.oasis.enc (scrypt + AES-256-GCM) с затиранием ключей и ручной подстановкой по точному origin.',
     defaultEnabled: true,
 
     async activate(ctx: OasisModuleContext): Promise<void> {
       const vaultFilePath = path.join(ctx.getUserDataPath(), VAULT_FILENAME);
-      const autoLockMinutes = ctx.getSetting<number>(
-        'vault.autoLockMinutes',
-        DEFAULT_AUTO_LOCK_MINUTES,
-      );
 
       service = new VaultService({
         vaultFilePath,
         secrets: deps.secrets,
-        autoLockMinutes,
       });
+      deps.onService?.(service);
       moduleCtx = ctx;
       active = true;
 
@@ -720,22 +756,6 @@ export function createPasswordVaultModule(deps: PasswordVaultModuleDeps): IOasis
         },
       );
 
-      ctx.registerTimer(() => {
-        if (service?.checkAutoLock()) {
-          deps.tabs.broadcastToTabs(CLEAR_HINTS_CHANNEL);
-          pushStatus();
-        }
-      }, AUTO_LOCK_CHECK_INTERVAL_MS);
-
-      const blurDisposable = deps.window.onWindowMinimizeOrBlur(() => {
-        if (service?.isUnlocked()) {
-          service.lock();
-          deps.tabs.broadcastToTabs(CLEAR_HINTS_CHANNEL);
-          pushStatus();
-        }
-      });
-      ctx.registerDisposable(blurDisposable);
-
       ctx.registerDisposable({
         dispose(): void {
           if (service) {
@@ -751,6 +771,7 @@ export function createPasswordVaultModule(deps: PasswordVaultModuleDeps): IOasis
         service.lock();
       }
       deps.tabs.broadcastToTabs(CLEAR_HINTS_CHANNEL);
+      deps.onService?.(null);
       service = null;
       moduleCtx = null;
       active = false;

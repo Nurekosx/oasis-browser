@@ -122,6 +122,22 @@ export const OASIS_IPC = Object.freeze({
     autofill: 'vault:autofill' as const,
     changeMasterPassword: 'vault:change-master-password' as const,
   }),
+  updates: Object.freeze({
+    getState: 'updates:get-state' as const,
+    check: 'updates:check' as const,
+    download: 'updates:download' as const,
+    install: 'updates:install' as const,
+    stateChanged: 'updates:state-changed' as const,
+  }),
+  browserImport: Object.freeze({
+    scan: 'browser-import:scan' as const,
+    importProfile: 'browser-import:import-profile' as const,
+    importCsv: 'browser-import:import-csv' as const,
+  }),
+  defaultBrowser: Object.freeze({
+    getStatus: 'default-browser:get-status' as const,
+    makeDefault: 'default-browser:make-default' as const,
+  }),
   gameMode: Object.freeze({
     getStatus: 'game-mode:get-status' as const,
     toggle: 'game-mode:toggle' as const,

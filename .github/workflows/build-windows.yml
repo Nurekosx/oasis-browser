@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build-win:
     runs-on: windows-latest
@@ -22,18 +25,38 @@ jobs:
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/prepare-offline.ps1
 
+      - name: Typecheck and tests
+        shell: pwsh
+        run: |
+          npm run typecheck
+          npm test
+
       - name: Build app bundles
         shell: pwsh
         run: npm run build
 
-      - name: Package win-unpacked Oasis.exe
+      - name: Package NSIS installer (no publish)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         shell: pwsh
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npx electron-builder --win --x64 --dir
+        run: npx electron-builder --win --x64 --publish never
 
-      - name: Upload Oasis-win-x64 artifact
+      - name: Package and publish GitHub Release (tags v*)
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win --x64 --publish always
+
+      - name: Upload installer artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Oasis-win-x64
-          path: release/win-unpacked
+          name: Oasis-win-x64-installer
+          path: |
+            release/Oasis-Setup-*.exe
+            release/Oasis-Setup-*.exe.blockmap
+            release/latest.yml
+          if-no-files-found: ignore

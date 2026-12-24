@@ -467,6 +467,7 @@ export function App() {
             themePopoverOpen={themePopoverOpen}
             onToggleQuickRail={handleToggleQuickRail}
             onCreateTab={() => void window.oasis.invoke(OASIS_IPC.tabs.create, TABLO_URL, true)}
+            onOpenUrlInNewTab={(url) => void window.oasis.invoke(OASIS_IPC.tabs.create, url, true)}
             onCreateTabAfter={(afterId) =>
               void window.oasis.invoke(OASIS_IPC.tabs.createAfter, afterId, TABLO_URL, true)
             }

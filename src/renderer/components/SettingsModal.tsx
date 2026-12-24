@@ -27,6 +27,7 @@ import type {
 import { FONT_FAMILY_OPTIONS, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX } from '../utils/appearance';
 import { NATURE_SOUND_OPTIONS } from '../utils/nature-audio';
 import type { NatureSoundId } from '../utils/nature-audio';
+import { DefaultBrowserSection, ImportSection, UpdatesSection } from './SettingsSystemSections';
 
 interface VaultStatusDto {
   exists: boolean;
@@ -904,6 +905,15 @@ export function SettingsModal({
               )}
             </div>
           </section>
+
+          {/* Auto-update */}
+          <UpdatesSection />
+
+          {/* Import from other browsers + CSV */}
+          <ImportSection />
+
+          {/* Default browser */}
+          <DefaultBrowserSection />
 
           {/* Privacy info */}
           <div

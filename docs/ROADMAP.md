@@ -51,7 +51,7 @@
 ## Этап 5 — Анти-стиллерный «Сейф паролей» и Игровой режим HTML5/WebGL/WASM
 - **Агент**: `oasis-vault-gamemode`
 - **Задачи**:
-  - [x] Реализовать `src/modules/password-vault/`: контейнер `vault.oasis.enc` (`crypto.scrypt` `N=32768,r=8,p=1` + `AES-256-GCM`), автоблокировка с `Buffer.fill(0)`, генератор паролей, ручное автозаполнение строго по точному `origin`.
+  - [x] Реализовать `src/modules/password-vault/`: контейнер `vault.oasis.enc` (`crypto.scrypt` `N=32768,r=8,p=1` + `AES-256-GCM`), затирание ключей `Buffer.fill(0)` при блокировке, генератор паролей, ручное автозаполнение строго по точному `origin`.
   - [x] Реализовать `src/modules/game-mode/`: GPU-флаги Chromium (WebGPU, WebGL2, zero-copy, отключение backgroundThrottling), выгрузка/заморозка неактивных вкладок, безрамочный полноэкранный режим, блокировка случайного `Ctrl+W`, компактный HUD FPS/RAM.
   - [x] Добавить встроенный локальный HTTP-сервер (`127.0.0.1`) с заголовками `COOP`/`COEP` (`SharedArrayBuffer`) и MIME-типами для локальных Unity WebGL / Godot 4 / WASM игр.
 

@@ -1,6 +1,7 @@
 import {
   ArrowUpRight,
   CloudRain,
+  GripVertical,
   Plus,
   Search,
   Trash2,
@@ -9,8 +10,8 @@ import {
   Wind,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { DragEvent, FormEvent } from 'react';
 import { SEARCH_ENGINES } from '../../shared/constants.ts';
 import type { ModuleStatus } from '../../shared/module-contract.ts';
 import type { SearchEngineId, TabloTile } from '../../shared/types.ts';
@@ -53,6 +54,53 @@ function getSoundIcon(id: NatureSoundId) {
   }
 }
 
+function getTileFavicon(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin + '/favicon.ico';
+  } catch {
+    return null;
+  }
+}
+
+function TileIcon({ tile }: { tile: TabloTile }) {
+  const [faviconFailed, setFaviconFailed] = useState(false);
+  const letter = (tile.iconText || tile.title.slice(0, 2)).slice(0, 2).toUpperCase();
+  const favicon = getTileFavicon(tile.url);
+  if (!favicon || faviconFailed) {
+    return (
+      <span
+        className="flex h-11 w-11 items-center justify-center rounded-xl text-sm font-semibold text-white shadow-sm"
+        style={{ background: tile.color || 'var(--oasis-accent)' }}
+      >
+        {letter}
+      </span>
+    );
+  }
+  return (
+    <span
+      className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl border animate-none"
+      style={{
+        background: '#ffffff',
+        borderColor: 'var(--oasis-border)',
+        boxShadow: '0 2px 8px rgba(0,0,0,0.10)',
+      }}
+    >
+      <img
+        src={favicon}
+        alt=""
+        draggable={false}
+        loading="lazy"
+        onError={() => setFaviconFailed(true)}
+        className="h-6 w-6 object-contain"
+      />
+    </span>
+  );
+}
+
 export function ZenTablo({
   searchEngine,
   tiles,
@@ -71,6 +119,44 @@ export function ZenTablo({
   const [addingTile, setAddingTile] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newUrl, setNewUrl] = useState('');
+  const [dragOverTileId, setDragOverTileId] = useState<string | null>(null);
+  const dragSourceRef = useRef<string | null>(null);
+
+  const handleTileDragStart = (event: DragEvent<HTMLDivElement>, tile: TabloTile): void => {
+    event.dataTransfer.setData('text/plain', tile.url);
+    event.dataTransfer.setData('application/x-oasis-link', tile.url);
+    event.dataTransfer.effectAllowed = 'copyMove';
+    dragSourceRef.current = tile.id;
+  };
+
+  const handleTileDragEnd = (): void => {
+    dragSourceRef.current = null;
+    setDragOverTileId(null);
+  };
+
+  const handleTileDragOver = (event: DragEvent<HTMLDivElement>, tileId: string): void => {
+    const sourceId = dragSourceRef.current;
+    if (!sourceId || sourceId === tileId) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (dragOverTileId !== tileId) setDragOverTileId(tileId);
+  };
+
+  const handleTileDrop = (event: DragEvent<HTMLDivElement>, targetId: string): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    const sourceId = dragSourceRef.current;
+    dragSourceRef.current = null;
+    setDragOverTileId(null);
+    if (!sourceId || sourceId === targetId) return;
+    const fromIndex = tiles.findIndex((t) => t.id === sourceId);
+    const toIndex = tiles.findIndex((t) => t.id === targetId);
+    if (fromIndex < 0 || toIndex < 0) return;
+    const next = [...tiles];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    onSaveTiles(next);
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 15_000);
@@ -203,9 +289,16 @@ export function ZenTablo({
         {/* Editable speed dial tiles */}
         <div className="w-full max-w-[680px]">
           <div className="grid grid-cols-3 gap-3 sm:grid-cols-6">
-            {tiles.map((tile) => (
+            {tiles.map((tile) => {
+              const isDropTarget = dragOverTileId === tile.id;
+              return (
               <div
                 key={tile.id}
+                draggable
+                onDragStart={(e) => handleTileDragStart(e, tile)}
+                onDragEnd={handleTileDragEnd}
+                onDragOver={(e) => handleTileDragOver(e, tile.id)}
+                onDrop={(e) => handleTileDrop(e, tile.id)}
                 onClick={(e) => {
                   if (e.ctrlKey || e.metaKey) {
                     e.preventDefault();
@@ -220,11 +313,15 @@ export function ZenTablo({
                     onOpenInNewTab(tile.url, false);
                   }
                 }}
-                title={`${tile.title} (СКМ / Ctrl+клик — в фоновой вкладке)`}
+                title={`${tile.title} — Ctrl+клик — в фоновой вкладке; перетащите на вкладку`}
                 className="group relative flex cursor-pointer flex-col items-center gap-2 rounded-2xl border p-3.5 transition-all hover:-translate-y-0.5"
                 style={{
-                  background: 'var(--oasis-surface)',
-                  borderColor: 'var(--oasis-border)',
+                  background: 'linear-gradient(160deg, var(--oasis-surface) 0%, color-mix(in srgb, var(--oasis-accent) 8%, var(--oasis-surface)) 100%)',
+                  borderColor: isDropTarget ? 'var(--oasis-accent)' : 'var(--oasis-border)',
+                  boxShadow: isDropTarget
+                    ? '0 0 0 2px var(--oasis-accent-soft), 0 10px 28px rgba(0,0,0,0.16)'
+                    : '0 2px 10px rgba(0,0,0,0.05)',
+                  transform: isDropTarget ? 'scale(1.04)' : undefined,
                   backdropFilter: 'blur(8px)',
                 }}
               >
@@ -259,11 +356,13 @@ export function ZenTablo({
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
+                <TileIcon tile={tile} />
                 <span
-                  className="flex h-11 w-11 items-center justify-center rounded-xl text-sm font-semibold text-white shadow-sm"
-                  style={{ background: tile.color || 'var(--oasis-accent)' }}
+                  className="pointer-events-none absolute bottom-1 right-1 flex h-4 w-4 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-45"
+                  style={{ color: 'var(--oasis-text-subtle)' }}
+                  aria-hidden="true"
                 >
-                  {(tile.iconText || tile.title.slice(0, 2)).slice(0, 2).toUpperCase()}
+                  <GripVertical className="h-3 w-3" />
                 </span>
                 <span
                   className="w-full truncate text-center text-xs font-medium"
@@ -272,7 +371,8 @@ export function ZenTablo({
                   {tile.title}
                 </span>
               </div>
-            ))}
+            );
+            })}
 
             <button
               type="button"

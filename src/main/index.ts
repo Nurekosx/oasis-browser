@@ -18,16 +18,21 @@ import { createBypassModule } from '../modules/bypass/index.ts';
 import { createFocusModeModule } from '../modules/focus-mode/index.ts';
 import { applyChromiumGameFlags, createGameModeModule } from '../modules/game-mode/index.ts';
 import { createPasswordVaultModule } from '../modules/password-vault/index.ts';
+import type { VaultService } from '../modules/password-vault/index.ts';
 import { createRuCertsModule } from '../modules/ru-certs/index.ts';
 import { createTranslatorModule } from '../modules/translator/index.ts';
 import { TABLO_URL } from '../shared/constants.ts';
 import { OASIS_IPC } from '../shared/ipc-channels.ts';
 import type { IOasisModule } from '../shared/module-contract.ts';
+import { BrowserImportService } from './browser-import.ts';
+import { DefaultBrowserService } from './default-browser.ts';
 import { IpcRouter, registerCoreIpcHandlers } from './ipc-router.ts';
+import { extractLaunchUrl } from './launch-args.ts';
 import { ModuleManager } from './module-manager.ts';
 import { SecretStore } from './secret-store.ts';
 import { SettingsStore } from './storage.ts';
 import { TabManager } from './tab-manager.ts';
+import { UpdaterService } from './updater.ts';
 import { WindowManager } from './window-manager.ts';
 
 const MAIN_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -234,11 +239,23 @@ async function bootstrap(): Promise<void> {
     tabs,
   });
 
+  let vaultServiceRef: VaultService | null = null;
   const passwordVault = createPasswordVaultModule({
     tabs,
-    window: winManager,
     secrets: secretStore,
+    onService: (service) => {
+      vaultServiceRef = service;
+    },
   });
+
+  const browserImport = new BrowserImportService({
+    settingsStore,
+    getVault: () => vaultServiceRef,
+  });
+  const updater = new UpdaterService((state) =>
+    winManager.notifyUi(OASIS_IPC.updates.stateChanged, state),
+  );
+  const defaultBrowser = new DefaultBrowserService();
 
   const gameMode = createGameModeModule({
     tabs,
@@ -282,6 +299,9 @@ async function bootstrap(): Promise<void> {
     settingsStore,
     moduleManager: modManager,
     focusMode,
+    updater,
+    browserImport,
+    defaultBrowser,
   });
 
   winManager.bindShortcuts({
@@ -349,10 +369,12 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  // Create initial calm Tablo tab.
-  tabs.createTab(TABLO_URL, true);
+  // Open a URL passed by Windows (default-browser association) or fall back to calm Tablo.
+  const launchUrl = extractLaunchUrl(process.argv);
+  tabs.createTab(launchUrl && /^https?:\/\//i.test(launchUrl) ? launchUrl : TABLO_URL, true);
 
   await winManager.loadUi(devRendererUrl, rendererHtmlPath);
+  updater.scheduleAutoCheck();
 
   if (isSmokeTest) {
     const activeIds = modManager
@@ -418,7 +440,7 @@ function performGracefulShutdown(): Promise<void> {
   })();
 }
 
-app.on('second-instance', () => {
+app.on('second-instance', (_event, argv) => {
   if (windowManager && !windowManager.baseWindow.isDestroyed()) {
     // A second launch must never do nothing: if the existing window is hidden/minimized,
     // bring it back instead of leaving the user with a silent no-op.
@@ -429,6 +451,10 @@ app.on('second-instance', () => {
       windowManager.baseWindow.restore();
     }
     windowManager.baseWindow.focus();
+  }
+  const launchUrl = extractLaunchUrl(Array.isArray(argv) ? argv : []);
+  if (launchUrl && tabManager) {
+    tabManager.createTab(launchUrl, true);
   }
 });
 

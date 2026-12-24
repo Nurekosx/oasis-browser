@@ -1,6 +1,6 @@
 {
   "name": "oasis-browser",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Оазис — спокойный модульный браузер с переводом медиа, ИИ-агентами, параметрами для РФ, сейфом паролей и игровым режимом",
   "type": "module",
@@ -10,7 +10,7 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/module-manager.test.ts tests/ai-agents.test.ts tests/translator.test.ts tests/network-ru.test.ts tests/vault-gamemode.test.ts tests/tabs-and-themes.test.ts tests/bypass.test.ts",
+    "test": "node --test tests/module-manager.test.ts tests/ai-agents.test.ts tests/translator.test.ts tests/network-ru.test.ts tests/vault-gamemode.test.ts tests/tabs-and-themes.test.ts tests/bypass.test.ts tests/system-features.test.ts",
     "dist:win": "electron-vite build && electron-builder --win --x64"
   },
   "build": {
@@ -33,9 +33,32 @@
         "to": "certs"
       }
     ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Nurekosx",
+        "repo": "oasis-browser"
+      }
+    ],
     "win": {
-      "target": "dir",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Оазис",
+      "artifactName": "Oasis-Setup-${version}.${ext}"
     }
   },
   "dependencies": {
@@ -43,6 +66,7 @@
     "@tesseract.js-data/rus": "^1.0.0",
     "@vot.js/core": "^3.3.0",
     "@vot.js/node": "^3.3.0",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^1.95.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

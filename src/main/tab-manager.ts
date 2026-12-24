@@ -600,6 +600,10 @@ export class TabManager implements ITabController {
   }
 
   private setActiveInternal(id: string): void {
+    const previousId = this.activeTabId;
+    if (previousId && previousId !== id) {
+      this.requestVideoPiP(previousId);
+    }
     this.activeTabId = id;
     for (const tab of this.tabs) {
       tab.state.active = tab.state.id === id;
@@ -623,6 +627,28 @@ export class TabManager implements ITabController {
 
     this.windowManager.relayout();
     this.emitTabsChanged();
+  }
+
+  private requestVideoPiP(previousTabId: string): void {
+    const tab = this.tabs.find((t) => t.state.id === previousTabId);
+    if (!tab || !tab.view || tab.view.webContents.isDestroyed() || isTabloUrl(tab.state.url)) {
+      return;
+    }
+    const webContents = tab.view.webContents;
+    const js = [
+      '(() => {',
+      '  const videos = Array.from(document.querySelectorAll("video"));',
+      '  const playing = videos.find((video) => {',
+      '    return !video.paused && !video.ended && video.readyState >= 2 && video.currentTime > 0;',
+      '  });',
+      '  if (!playing) { return "none"; }',
+      '  if (document.pictureInPictureElement) { return "already"; }',
+      '  if (typeof playing.requestPictureInPicture !== "function") { return "unsupported"; }',
+      '  playing.requestPictureInPicture().then(() => "pip").catch(() => "rejected");',
+      '  return "requested";',
+      '})()',
+    ].join('\n');
+    void webContents.executeJavaScript(js).catch(() => undefined);
   }
 
   private sortPinnedFirst(): void {

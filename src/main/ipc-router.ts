@@ -1,11 +1,14 @@
-import { app, ipcMain, session, shell } from 'electron';
+import { app, dialog, ipcMain, session, shell } from 'electron';
 import type { FocusModeModule } from '../modules/focus-mode/index.ts';
 import { OASIS_IPC } from '../shared/ipc-channels.ts';
 import type { Disposable, OasisModuleId } from '../shared/module-contract.ts';
 import type { OasisSettings, TabloTile } from '../shared/types.ts';
+import type { BrowserImportService, ImportKinds } from './browser-import.ts';
+import type { DefaultBrowserService } from './default-browser.ts';
 import type { ModuleManager } from './module-manager.ts';
 import type { SettingsStore } from './storage.ts';
 import type { TabManager } from './tab-manager.ts';
+import type { UpdaterService } from './updater.ts';
 import type { WindowManager } from './window-manager.ts';
 
 export class IpcRouter {
@@ -45,10 +48,23 @@ export interface CoreIpcDeps {
   settingsStore: SettingsStore;
   moduleManager: ModuleManager;
   focusMode: FocusModeModule;
+  updater: UpdaterService;
+  browserImport: BrowserImportService;
+  defaultBrowser: DefaultBrowserService;
 }
 
 export function registerCoreIpcHandlers(deps: CoreIpcDeps): void {
-  const { router, windowManager, tabManager, settingsStore, moduleManager, focusMode } = deps;
+  const {
+    router,
+    windowManager,
+    tabManager,
+    settingsStore,
+    moduleManager,
+    focusMode,
+    updater,
+    browserImport,
+    defaultBrowser,
+  } = deps;
 
   // Tabs
   router.registerHandle(OASIS_IPC.tabs.list, () => tabManager.getAllTabs());
@@ -245,4 +261,38 @@ export function registerCoreIpcHandlers(deps: CoreIpcDeps): void {
     windowManager.notifyUi(OASIS_IPC.settings.changed, updated);
     return windowManager.getUiState();
   });
+
+  // Auto-update
+  router.registerHandle(OASIS_IPC.updates.getState, () => updater.getState());
+  router.registerHandle(OASIS_IPC.updates.check, () => updater.check());
+  router.registerHandle(OASIS_IPC.updates.download, () => updater.download());
+  router.registerHandle(OASIS_IPC.updates.install, () => updater.install());
+
+  // Import passwords / bookmarks / history from other browsers
+  router.registerHandle(OASIS_IPC.browserImport.scan, () => browserImport.scan());
+  router.registerHandle(OASIS_IPC.browserImport.importProfile, (profileId: string, kinds: ImportKinds) => {
+    const safeKinds: ImportKinds = kinds && typeof kinds === 'object'
+      ? {
+          passwords: Boolean(kinds.passwords),
+          bookmarks: Boolean(kinds.bookmarks),
+          history: Boolean(kinds.history),
+        }
+      : {};
+    return browserImport.importProfile(typeof profileId === 'string' ? profileId : '', safeKinds);
+  });
+  router.registerHandle(OASIS_IPC.browserImport.importCsv, async () => {
+    const result = await dialog.showOpenDialog(windowManager.baseWindow, {
+      title: 'Импорт паролей из CSV',
+      filters: [{ name: 'CSV', extensions: ['csv'] }],
+      properties: ['openFile'],
+    });
+    if (result.canceled || result.filePaths.length === 0) {
+      return { canceled: true };
+    }
+    return browserImport.importCsvFile(result.filePaths[0]);
+  });
+
+  // Default browser registration
+  router.registerHandle(OASIS_IPC.defaultBrowser.getStatus, () => defaultBrowser.getStatus());
+  router.registerHandle(OASIS_IPC.defaultBrowser.makeDefault, () => defaultBrowser.makeDefault());
 }

@@ -33,6 +33,7 @@ interface TabBarProps {
   themePopoverOpen: boolean;
   onToggleQuickRail: () => void;
   onCreateTab: () => void;
+  onOpenUrlInNewTab: (url: string) => void;
   onCreateTabAfter: (afterId: string) => void;
   onDuplicateTab: (id: string) => void;
   onReopenClosedTab: () => void;
@@ -66,6 +67,7 @@ export function TabBar({
   themePopoverOpen,
   onToggleQuickRail,
   onCreateTab,
+  onOpenUrlInNewTab,
   onCreateTabAfter,
   onDuplicateTab,
   onReopenClosedTab,
@@ -88,6 +90,7 @@ export function TabBar({
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [linkDragActive, setLinkDragActive] = useState(false);
 
   const stripRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -180,6 +183,9 @@ export function TabBar({
   };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>, id: string): void => {
+    if (isLinkDrag(event)) {
+      return;
+    }
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
     if (dragOverId !== id) {
@@ -188,6 +194,16 @@ export function TabBar({
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>, targetId: string): void => {
+    if (isLinkDrag(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      setLinkDragActive(false);
+      const url = event.dataTransfer.getData('application/x-oasis-link');
+      if (url) {
+        onOpenUrlInNewTab(url);
+      }
+      return;
+    }
     event.preventDefault();
     const sourceId = draggingId || event.dataTransfer.getData('text/plain');
     setDraggingId(null);
@@ -200,6 +216,51 @@ export function TabBar({
   const handleDragEnd = (): void => {
     setDraggingId(null);
     setDragOverId(null);
+    setLinkDragActive(false);
+  };
+
+  const isLinkDrag = (event: DragEvent<HTMLDivElement>): boolean => {
+    // Custom MIME type is the primary marker. As a robust fallback, the tile
+    // drag allows copy+move (link) while the tab drag allows only move —
+    // `dataTransfer.types` is not guaranteed to list custom types in every
+    // Chromium build, so `effectAllowed` is used as a second signal.
+    if (Array.from(event.dataTransfer.types).includes('application/x-oasis-link')) {
+      return true;
+    }
+    return event.dataTransfer.effectAllowed === 'copyMove';
+  };
+
+  const handleStripDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (!isLinkDrag(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    if (!linkDragActive) {
+      setLinkDragActive(true);
+    }
+  };
+
+  const handleStripDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+    if (!isLinkDrag(event)) {
+      return;
+    }
+    const related = event.relatedTarget as Node | null;
+    if (!related || !event.currentTarget.contains(related)) {
+      setLinkDragActive(false);
+    }
+  };
+
+  const handleStripDrop = (event: DragEvent<HTMLDivElement>): void => {
+    if (!isLinkDrag(event)) {
+      return;
+    }
+    event.preventDefault();
+    setLinkDragActive(false);
+    const url = event.dataTransfer.getData('application/x-oasis-link');
+    if (url) {
+      onOpenUrlInNewTab(url);
+    }
   };
 
   const contextTab = contextMenu ? tabs.find((t) => t.id === contextMenu.tabId) ?? null : null;
@@ -269,7 +330,15 @@ export function TabBar({
         onScroll={updateScrollButtons}
         onWheel={handleWheel}
         onDoubleClick={handleDoubleClickStrip}
-        className="oasis-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1"
+        onDragOver={handleStripDragOver}
+        onDragLeave={handleStripDragLeave}
+        onDrop={handleStripDrop}
+        className="oasis-no-scrollbar relative flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1"
+        style={
+          linkDragActive
+            ? { boxShadow: 'inset 0 0 0 2px var(--oasis-accent)', borderRadius: '12px' }
+            : undefined
+        }
       >
         {tabs.map((tab) => {
           const isTablo = tab.url === TABLO_URL;
@@ -412,6 +481,25 @@ export function TabBar({
             </div>
           );
         })}
+
+        {/* Floating New Tab button — sits next to the last tab when few tabs, pins to the right edge when the strip overflows */}
+        <button
+          type="button"
+          onClick={onCreateTab}
+          title="Новая вкладка (Ctrl+T)"
+          aria-label="Новая вкладка"
+          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors"
+          style={{
+            position: 'sticky',
+            right: 0,
+            zIndex: 1,
+            background: linkDragActive ? 'var(--oasis-accent)' : 'var(--oasis-chrome)',
+            borderColor: linkDragActive ? 'var(--oasis-accent)' : 'var(--oasis-border)',
+            color: linkDragActive ? 'var(--oasis-accent-text)' : 'var(--oasis-accent)',
+          }}
+        >
+          <Plus className="h-4 w-4" />
+        </button>
       </div>
 
       {/* Scroll right button */}
@@ -427,21 +515,7 @@ export function TabBar({
         <ChevronRight className="h-3.5 w-3.5" />
       </button>
 
-      {/* Pinned New Tab button (never scrolls off-screen) */}
-      <button
-        type="button"
-        onClick={onCreateTab}
-        title="Новая вкладка (Ctrl+T)"
-        aria-label="Новая вкладка"
-        className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors"
-        style={{
-          background: 'var(--oasis-surface)',
-          borderColor: 'var(--oasis-border)',
-          color: 'var(--oasis-accent)',
-        }}
-      >
-        <Plus className="h-4 w-4" />
-      </button>
+
 
       {/* Right controls */}
       <div className="flex shrink-0 items-center gap-1 pl-0.5">

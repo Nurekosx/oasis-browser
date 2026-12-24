@@ -14,15 +14,19 @@ import {
   Unlock,
   Wand2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { OASIS_IPC } from '../../../shared/ipc-channels.ts';
+
+// Буфер обмена с копируемым секретом очищается только если он остался нашим.
+const CLIPBOARD_CLEAR_DELAY_MS = 15_000;
+// Раскрытый пароль скрывается автоматически, чтобы не оставался в DOM.
+const REVEAL_AUTO_HIDE_MS = 10_000;
 
 interface VaultStatusDto {
   exists: boolean;
   unlocked: boolean;
   deviceBound: boolean;
   entryCount: number;
-  autoLockMinutes: number;
   lastUnlockedAt: number | null;
   vaultPath: string;
   activeTabOrigin: string | null;
@@ -107,6 +111,10 @@ export function VaultSidebarPanel() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, string>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Защита от утечек: таймеры очистки буфера обмена и скрытия раскрытых паролей.
+  const clipboardTimerRef = useRef<number | null>(null);
+  const revealTimersRef = useRef<Record<string, number>>({});
 
   // Add entry form
   const [newTitle, setNewTitle] = useState('');
@@ -225,6 +233,69 @@ export function VaultSidebarPanel() {
     });
   }, [entries, searchQuery, activeOrigin]);
 
+  const clearClipboardTimer = useCallback(() => {
+    if (clipboardTimerRef.current) {
+      window.clearTimeout(clipboardTimerRef.current);
+      clipboardTimerRef.current = null;
+    }
+  }, []);
+
+  const clearRevealTimer = useCallback((id: string) => {
+    const handle = revealTimersRef.current[id];
+    if (handle) {
+      window.clearTimeout(handle);
+      delete revealTimersRef.current[id];
+    }
+  }, []);
+
+  const clearAllSecurityTimers = useCallback(() => {
+    clearClipboardTimer();
+    for (const id of Object.keys(revealTimersRef.current)) {
+      window.clearTimeout(revealTimersRef.current[id]);
+      delete revealTimersRef.current[id];
+    }
+  }, [clearClipboardTimer]);
+
+  const scheduleClipboardClear = useCallback(
+    (secret: string) => {
+      clearClipboardTimer();
+      clipboardTimerRef.current = window.setTimeout(() => {
+        clipboardTimerRef.current = null;
+        void (async () => {
+          try {
+            const current = await navigator.clipboard.readText();
+            // Чистим только если буфер всё ещё содержит наш секрет — не трогаем чужой контент.
+            if (current === secret) {
+              await navigator.clipboard.writeText('');
+            }
+          } catch {
+            // Буфер обмена недоступен — оставляем как есть.
+          }
+        })();
+      }, CLIPBOARD_CLEAR_DELAY_MS);
+    },
+    [clearClipboardTimer],
+  );
+
+  const scheduleRevealHide = useCallback(
+    (id: string) => {
+      clearRevealTimer(id);
+      revealTimersRef.current[id] = window.setTimeout(() => {
+        delete revealTimersRef.current[id];
+        setRevealedPasswords((prev) => {
+          if (!(id in prev)) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }, REVEAL_AUTO_HIDE_MS);
+    },
+    [clearRevealTimer],
+  );
+
+  // Очищаем таймеры при размонтировании (закрытие вкладки/окна секции).
+  useEffect(() => () => clearAllSecurityTimers(), [clearAllSecurityTimers]);
+
   const copyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -232,6 +303,7 @@ export function VaultSidebarPanel() {
       setTimeout(() => {
         setCopiedKey((current) => (current === key ? null : current));
       }, 1800);
+      scheduleClipboardClear(text);
     } catch {
       setError('Не удалось скопировать в буфер обмена');
     }
@@ -298,6 +370,7 @@ export function VaultSidebarPanel() {
       setStatus(nextStatus);
       setEntries([]);
       setRevealedPasswords({});
+      clearAllSecurityTimers();
       setShowAddForm(false);
       setSearchQuery('');
       setMasterPassword('');
@@ -391,6 +464,7 @@ export function VaultSidebarPanel() {
     setError(null);
     try {
       if (mode === 'reveal' && revealedPasswords[id]) {
+        clearRevealTimer(id);
         setRevealedPasswords((prev) => {
           const next = { ...prev };
           delete next[id];
@@ -406,6 +480,7 @@ export function VaultSidebarPanel() {
       }
       if (mode === 'reveal') {
         setRevealedPasswords((prev) => ({ ...prev, [id]: full.password }));
+        scheduleRevealHide(id);
       } else {
         await copyText(`pw:${id}`, full.password);
         showTransientNotice('Пароль скопирован');
@@ -462,7 +537,7 @@ export function VaultSidebarPanel() {
               {!status?.exists
                 ? 'vault.oasis.enc не создан'
                 : status.unlocked
-                  ? `${status.entryCount} зап. · автоблок ${status.autoLockMinutes} мин`
+                  ? `${status.entryCount} зап.`
                   : 'Заблокирован · ключи затёрты'}
             </div>
           </div>
